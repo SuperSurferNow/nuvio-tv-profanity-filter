@@ -103,7 +103,7 @@ These are what a maintainer would ask about. Each one is either fixed already or
 ## The prepared pull request
 
 `tv-app/upstream-pr/` holds the change ready to submit:
-- four commits on top of upstream `main` (= 1.4.9) as a `git am` patch series;
+- four commits on top of upstream `main` (see `BASE_COMMIT`) as a `git am` patch series;
 - the PR description filled in per upstream's template (`PULL_REQUEST.md`; the TODOs are the approval link and real-TV results);
 - screenshots.
 

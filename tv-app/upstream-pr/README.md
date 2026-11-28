@@ -1,7 +1,7 @@
-# Ready-to-send pull request for NuvioMedia/NuvioTVSmart
+# Pull request for NuvioMedia/NuvioTVSmart
 
 This folder holds the profanity filter as it should be submitted upstream:
-- four focused commits on top of upstream `main` at the commit in `BASE_COMMIT` (Nuvio TV 1.4.9);
+- four focused commits on top of upstream `main` at the commit in `BASE_COMMIT`;
 - the PR description, following upstream's template;
 - screenshots.
 

@@ -126,10 +126,10 @@ No way to filter profanity.
 
 ### Devices / platforms tested
 
-- **Chrome (Playwright, headless) on Linux, browser development mode:** everything listed under Manual test flow.
+- **Chromium (Playwright, headless) on Linux, browser development mode:** the Manual test flow below, re-run on this branch (rebased on `main` at `25dfae43`).
 - **Samsung TV, earlier build of this change, installed with the Nuvio TV Installer (Custom Installation):**
-  - Censoring worked, but muting did not: the TV did not mute through `tvaudiocontrol.setMute`.
-  - That result is why this version checks the mute, falls back to `setVolume(0)`, and reports the reason on screen if both fail.
+  - Censoring worked, but muting did not. The cause is unconfirmed.
+  - The likely suspect is `tvaudiocontrol.setMute` not muting. So this version checks the mute, falls back to `setVolume(0)`, and shows the reason on screen if both fail.
   - This version has **not** been re-tested on that TV yet, and I'll add the model, the Tizen version and the result here.
 - **LG webOS:** not tested on hardware yet. The `.ipk` builds, and the webOS code paths (element volume, native text tracks) were exercised in the browser.
 
@@ -207,3 +207,4 @@ None.
 Approval requested in #1802. Related: NuvioMedia/NuvioTV#2798.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
