@@ -1,6 +1,6 @@
-From f916e509df53e4539b807399e3fb2fc9104d3932 Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Fri, 27 Nov 2026 05:48:31 +0000
+From d9e5549483e99ac555c2f23619fac487e223ba10 Mon Sep 17 00:00:00 2001
+From: SuperSurferNow <104776566+SuperSurferNow@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 08:20:02 +0300
 Subject: [PATCH 3/4] feat(player): mute and censor profanity from the active
  subtitles
 
@@ -36,7 +36,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/css/components-67.css b/css/components-67.css
 new file mode 100644
-index 0000000..64c62ce
+index 00000000..64c62cec
 --- /dev/null
 +++ b/css/components-67.css
 @@ -0,0 +1,47 @@
@@ -88,7 +88,7 @@ index 0000000..64c62ce
 +  }
 +}
 diff --git a/js/ui/screens/player/playerScreen.js b/js/ui/screens/player/playerScreen.js
-index 54cee31..89e4aec 100644
+index 54cee311..89e4aecb 100644
 --- a/js/ui/screens/player/playerScreen.js
 +++ b/js/ui/screens/player/playerScreen.js
 @@ -76,6 +76,7 @@ import { createPlayerScreenMethods74 } from "./playerScreenMethods-74-automatic-
@@ -107,7 +107,7 @@ index 54cee31..89e4aec 100644
    ...createPlayerPartyMethods()
  };
 diff --git a/js/ui/screens/player/playerScreenMethods-01-mount.js b/js/ui/screens/player/playerScreenMethods-01-mount.js
-index c635fde..4e1cdd6 100644
+index c635fdee..4e1cdd6f 100644
 --- a/js/ui/screens/player/playerScreenMethods-01-mount.js
 +++ b/js/ui/screens/player/playerScreenMethods-01-mount.js
 @@ -202,6 +202,7 @@ export function createPlayerScreenMethods01() {
@@ -119,10 +119,10 @@ index c635fde..4e1cdd6 100644
          this.applyAudioAmplification();
          this.applySubtitlePresentationSettings();
 diff --git a/js/ui/screens/player/playerScreenMethods-15-apply-manifest-track-selection.js b/js/ui/screens/player/playerScreenMethods-15-apply-manifest-track-selection.js
-index f1a2549..3891081 100644
+index ee344f8a..f4e0ace1 100644
 --- a/js/ui/screens/player/playerScreenMethods-15-apply-manifest-track-selection.js
 +++ b/js/ui/screens/player/playerScreenMethods-15-apply-manifest-track-selection.js
-@@ -141,6 +141,10 @@ export function createPlayerScreenMethods15() {
+@@ -143,6 +143,10 @@ export function createPlayerScreenMethods15() {
              <div id="playerSkipIntro" class="player-skip-intro hidden"></div>
  
              <div id="playerAspectToast" class="player-aspect-toast hidden"></div>
@@ -133,7 +133,7 @@ index f1a2549..3891081 100644
  
              <div id="playerHtmlSubtitles" class="player-html-subtitles hidden" aria-hidden="true"></div>
              <canvas id="playerBitmapSubtitles" class="player-bitmap-subtitles hidden" aria-hidden="true"></canvas>
-@@ -249,6 +253,7 @@ export function createPlayerScreenMethods15() {
+@@ -251,6 +255,7 @@ export function createPlayerScreenMethods15() {
              parentalGuide: uiRoot.querySelector("#playerParentalGuide"),
              skipIntro: uiRoot.querySelector("#playerSkipIntro"),
              aspectToast: uiRoot.querySelector("#playerAspectToast"),
@@ -142,7 +142,7 @@ index f1a2549..3891081 100644
              assSubtitles: uiRoot.querySelector("#playerAssSubtitles"),
              bitmapSubtitles: uiRoot.querySelector("#playerBitmapSubtitles"),
 diff --git a/js/ui/screens/player/playerScreenMethods-26-copy-subtitle-cue-presentation.js b/js/ui/screens/player/playerScreenMethods-26-copy-subtitle-cue-presentation.js
-index e41bdf6..c4b912a 100644
+index e41bdf67..c4b912a0 100644
 --- a/js/ui/screens/player/playerScreenMethods-26-copy-subtitle-cue-presentation.js
 +++ b/js/ui/screens/player/playerScreenMethods-26-copy-subtitle-cue-presentation.js
 @@ -65,6 +65,9 @@ export function createPlayerScreenMethods26() {
@@ -156,7 +156,7 @@ index e41bdf6..c4b912a 100644
          if (snapshot) snapshot.sdhLastText = cleaned;
          return false;
 diff --git a/js/ui/screens/player/playerScreenMethods-27-bind-video-events.js b/js/ui/screens/player/playerScreenMethods-27-bind-video-events.js
-index c5c95f2..7fc9760 100644
+index c5c95f20..7fc97602 100644
 --- a/js/ui/screens/player/playerScreenMethods-27-bind-video-events.js
 +++ b/js/ui/screens/player/playerScreenMethods-27-bind-video-events.js
 @@ -59,7 +59,12 @@ export function createPlayerScreenMethods27() {
@@ -174,7 +174,7 @@ index c5c95f2..7fc9760 100644
  
        bindings.forEach(([eventName, handler]) => {
 diff --git a/js/ui/screens/player/playerScreenMethods-43-get-ass-subtitle-container.js b/js/ui/screens/player/playerScreenMethods-43-get-ass-subtitle-container.js
-index 16debe7..e42cb5d 100644
+index 16debe74..e42cb5d0 100644
 --- a/js/ui/screens/player/playerScreenMethods-43-get-ass-subtitle-container.js
 +++ b/js/ui/screens/player/playerScreenMethods-43-get-ass-subtitle-container.js
 @@ -54,6 +54,7 @@ export function createPlayerScreenMethods43() {
@@ -186,7 +186,7 @@ index 16debe7..e42cb5d 100644
        const container = this.getAssSubtitleContainer();
        const video = PlayerController.video;
 diff --git a/js/ui/screens/player/playerScreenMethods-45-load-bitmap-subtitle-window.js b/js/ui/screens/player/playerScreenMethods-45-load-bitmap-subtitle-window.js
-index f1205a8..416ac7b 100644
+index f1205a85..416ac7ba 100644
 --- a/js/ui/screens/player/playerScreenMethods-45-load-bitmap-subtitle-window.js
 +++ b/js/ui/screens/player/playerScreenMethods-45-load-bitmap-subtitle-window.js
 @@ -207,6 +207,7 @@ export function createPlayerScreenMethods45() {
@@ -206,7 +206,7 @@ index f1205a8..416ac7b 100644
          node.replaceChildren();
        } else {
 diff --git a/js/ui/screens/player/playerScreenMethods-46-schedule-html-subtitle-overlay-render.js b/js/ui/screens/player/playerScreenMethods-46-schedule-html-subtitle-overlay-render.js
-index b322e18..0950ebb 100644
+index b322e18e..0950ebbf 100644
 --- a/js/ui/screens/player/playerScreenMethods-46-schedule-html-subtitle-overlay-render.js
 +++ b/js/ui/screens/player/playerScreenMethods-46-schedule-html-subtitle-overlay-render.js
 @@ -145,6 +145,7 @@ export function createPlayerScreenMethods46() {
@@ -218,7 +218,7 @@ index b322e18..0950ebb 100644
        const layout = this.getSubtitleAssAlignmentSettings(alignment) || {
          line: null,
 diff --git a/js/ui/screens/player/playerScreenMethods-61-apply-audio-track.js b/js/ui/screens/player/playerScreenMethods-61-apply-audio-track.js
-index 0e5b4e5..2ff8ec4 100644
+index 0e5b4e53..2ff8ec49 100644
 --- a/js/ui/screens/player/playerScreenMethods-61-apply-audio-track.js
 +++ b/js/ui/screens/player/playerScreenMethods-61-apply-audio-track.js
 @@ -289,9 +289,25 @@ export function createPlayerScreenMethods61() {
@@ -249,7 +249,7 @@ index 0e5b4e5..2ff8ec4 100644
        if (!entries.length) {
          this.audioFocusedColumn = "controls";
 diff --git a/js/ui/screens/player/playerScreenMethods-62-render-audio-control-item.js b/js/ui/screens/player/playerScreenMethods-62-render-audio-control-item.js
-index 2a3891b..0f1b777 100644
+index 2a3891b6..0f1b7776 100644
 --- a/js/ui/screens/player/playerScreenMethods-62-render-audio-control-item.js
 +++ b/js/ui/screens/player/playerScreenMethods-62-render-audio-control-item.js
 @@ -9,8 +9,9 @@ export function createPlayerScreenMethods62() {
@@ -293,7 +293,7 @@ index 2a3891b..0f1b777 100644
          this.renderAudioDialog();
          return true;
 diff --git a/js/ui/screens/player/playerScreenMethods-68-load-subtitles.js b/js/ui/screens/player/playerScreenMethods-68-load-subtitles.js
-index 4d7c0c0..a71dad9 100644
+index 4d7c0c06..a71dad9c 100644
 --- a/js/ui/screens/player/playerScreenMethods-68-load-subtitles.js
 +++ b/js/ui/screens/player/playerScreenMethods-68-load-subtitles.js
 @@ -17,6 +17,7 @@ export function createPlayerScreenMethods68() {
@@ -313,7 +313,7 @@ index 4d7c0c0..a71dad9 100644
        }
      },
 diff --git a/js/ui/screens/player/playerScreenMethods-73-cleanup.js b/js/ui/screens/player/playerScreenMethods-73-cleanup.js
-index 2030506..d381e25 100644
+index 697128a9..67770c41 100644
 --- a/js/ui/screens/player/playerScreenMethods-73-cleanup.js
 +++ b/js/ui/screens/player/playerScreenMethods-73-cleanup.js
 @@ -13,6 +13,7 @@ export function createPlayerScreenMethods73() {
@@ -326,7 +326,7 @@ index 2030506..d381e25 100644
        try {
 diff --git a/js/ui/screens/player/playerScreenMethods-78-profanity-filter.js b/js/ui/screens/player/playerScreenMethods-78-profanity-filter.js
 new file mode 100644
-index 0000000..21cb4b8
+index 00000000..21cb4b89
 --- /dev/null
 +++ b/js/ui/screens/player/playerScreenMethods-78-profanity-filter.js
 @@ -0,0 +1,518 @@
@@ -849,7 +849,7 @@ index 0000000..21cb4b8
 +  };
 +}
 diff --git a/scripts/package-tizen.mjs b/scripts/package-tizen.mjs
-index 3f8297d..5b1dbf0 100644
+index 3f8297d1..5b1dbf03 100644
 --- a/scripts/package-tizen.mjs
 +++ b/scripts/package-tizen.mjs
 @@ -127,6 +127,7 @@ ${serviceFeature}  <icon src="icon.png"/>
@@ -861,5 +861,5 @@ index 3f8297d..5b1dbf0 100644
    <tizen:setting screen-orientation="landscape" context-menu="enable" background-support="disable" encryption="disable" install-location="auto"/>
  </widget>
 -- 
-2.43.0
+2.56.1
 

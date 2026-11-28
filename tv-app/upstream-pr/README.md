@@ -5,26 +5,20 @@ This folder holds the profanity filter as it should be submitted upstream:
 - the PR description, following upstream's template;
 - screenshots.
 
-## What is still needed before it can be opened
+## Status
 
-1. **An approved feature request.** Upstream's `CONTRIBUTING.md` closes feature PRs that lack one without review. The PR template also has a workflow check for it. Post the drafts in `../../docs/upstreaming-plan.md`, then wait for a maintainer's explicit approval.
-2. **A fork.** On https://github.com/NuvioMedia/NuvioTVSmart press **Fork**, keeping the default name.
-3. **Real TV results.** Install the packages from this repo's `tv-<version>-profanity-filter` release on a Samsung and/or an LG TV, then fill in the TODOs in `PULL_REQUEST.md`.
+- **Feature request:** [NuvioMedia/NuvioTVSmart#1802](https://github.com/NuvioMedia/NuvioTVSmart/issues/1802), waiting for maintainer approval.
+- **Pull request:** [NuvioMedia/NuvioTVSmart#1803](https://github.com/NuvioMedia/NuvioTVSmart/pull/1803), a **draft**. It comes from the `feature/profanity-filter` branch of the fork [SuperSurferNow/NuvioTVSmart](https://github.com/SuperSurferNow/NuvioTVSmart). Mark it ready for review only after #1802 is approved, then tick the approval boxes in its description.
+- **Still to add to the PR:** a re-test of the current build on a Samsung TV (model, Tizen version, result), and an LG TV if possible.
 
-## Opening it
-
-A Claude session can do this once the fork exists. By hand:
+## Updating the pull request
 
 ```sh
-git clone https://github.com/<you>/NuvioTVSmart && cd NuvioTVSmart
-git remote add upstream https://github.com/NuvioMedia/NuvioTVSmart
-git fetch upstream && git switch -c feature/profanity-filter upstream/main
-git am /path/to/tv-app/upstream-pr/*.patch     # if main moved on: git am --3way, fix conflicts, git am --continue
-npm ci && npm run lint && npm test
-git push -u origin feature/profanity-filter
+cd NuvioTVSmart   # the fork clone
+git fetch upstream && git switch feature/profanity-filter
+git rebase upstream/main   # fix conflicts, then: npm ci && npm run lint && npm test
+git push --force-with-lease
 ```
-
-Then open a PR from `<you>:feature/profanity-filter` to `NuvioMedia:main`, with `PULL_REQUEST.md` as the description and the screenshots attached.
 
 ## Keeping it current
 

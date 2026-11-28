@@ -1,6 +1,6 @@
-From 15b4af9e66cbbe1f88b9d2fac972924ba29054b4 Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Fri, 27 Nov 2026 05:48:31 +0000
+From 8610f953aeaaf5da836dc5764b931ac400b83568 Mon Sep 17 00:00:00 2001
+From: SuperSurferNow <104776566+SuperSurferNow@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 08:20:02 +0300
 Subject: [PATCH 2/4] feat(settings): add an optional profanity filter group,
  off by default
 
@@ -33,7 +33,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/js/core/player/profanityRatingResolver.js b/js/core/player/profanityRatingResolver.js
 new file mode 100644
-index 0000000..9d0d44d
+index 00000000..9d0d44db
 --- /dev/null
 +++ b/js/core/player/profanityRatingResolver.js
 @@ -0,0 +1,98 @@
@@ -137,7 +137,7 @@ index 0000000..9d0d44d
 +}
 diff --git a/js/data/local/profanityFilterStore.js b/js/data/local/profanityFilterStore.js
 new file mode 100644
-index 0000000..98c62ca
+index 00000000..98c62cae
 --- /dev/null
 +++ b/js/data/local/profanityFilterStore.js
 @@ -0,0 +1,258 @@
@@ -401,7 +401,7 @@ index 0000000..98c62ca
 +}
 diff --git a/js/data/local/profanityFilterStore.test.mjs b/js/data/local/profanityFilterStore.test.mjs
 new file mode 100644
-index 0000000..db64271
+index 00000000..db64271c
 --- /dev/null
 +++ b/js/data/local/profanityFilterStore.test.mjs
 @@ -0,0 +1,81 @@
@@ -487,7 +487,7 @@ index 0000000..db64271
 +  assert.equal(shouldLookUpTitleRating("tt1", chosen), false);
 +});
 diff --git a/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js b/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
-index ecfc6d4..ed0c1da 100644
+index ecfc6d4e..ed0c1da9 100644
 --- a/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
 +++ b/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
 @@ -153,6 +153,7 @@ export function createDefaultExpandedState(sectionId) {
@@ -499,7 +499,7 @@ index ecfc6d4..ed0c1da 100644
      };
    }
 diff --git a/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js b/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
-index 95cb65e..4cbc0fa 100644
+index 95cb65e4..4cbc0fa6 100644
 --- a/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
 +++ b/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
 @@ -1,4 +1,5 @@
@@ -517,7 +517,7 @@ index 95cb65e..4cbc0fa 100644
          layout: LayoutPreferences.get(),
          homeCatalog: HomeCatalogStore.get(),
 diff --git a/js/ui/screens/settings/settingsScreenMethods-10-render-playback-section.js b/js/ui/screens/settings/settingsScreenMethods-10-render-playback-section.js
-index 80ab42a..3e912aa 100644
+index 80ab42a9..3e912aa9 100644
 --- a/js/ui/screens/settings/settingsScreenMethods-10-render-playback-section.js
 +++ b/js/ui/screens/settings/settingsScreenMethods-10-render-playback-section.js
 @@ -1,5 +1,6 @@
@@ -537,7 +537,7 @@ index 80ab42a..3e912aa 100644
    };
 diff --git a/js/ui/screens/settings/settingsScreenPlaybackActions-03-profanity.js b/js/ui/screens/settings/settingsScreenPlaybackActions-03-profanity.js
 new file mode 100644
-index 0000000..96f31e3
+index 00000000..96f31e3e
 --- /dev/null
 +++ b/js/ui/screens/settings/settingsScreenPlaybackActions-03-profanity.js
 @@ -0,0 +1,188 @@
@@ -730,7 +730,7 @@ index 0000000..96f31e3
 +  });
 +}
 diff --git a/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js b/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js
-index 9f379df..d89c8d9 100644
+index 9f379df2..d89c8d98 100644
 --- a/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js
 +++ b/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js
 @@ -4,6 +4,7 @@ import { renderPlaybackGeneralBody } from "./settingsScreenPlaybackMarkup-01-gen
@@ -765,7 +765,7 @@ index 9f379df..d89c8d9 100644
                  title: t("settings_p2p_title"),
 diff --git a/js/ui/screens/settings/settingsScreenPlaybackMarkup-07-profanity.js b/js/ui/screens/settings/settingsScreenPlaybackMarkup-07-profanity.js
 new file mode 100644
-index 0000000..2be5dbe
+index 00000000..2be5dbea
 --- /dev/null
 +++ b/js/ui/screens/settings/settingsScreenPlaybackMarkup-07-profanity.js
 @@ -0,0 +1,192 @@
@@ -962,20 +962,20 @@ index 0000000..2be5dbe
 +        `;
 +}
 diff --git a/package.json b/package.json
-index c03c18d..8b58686 100644
+index c3afd5ed..b6aa1ee8 100644
 --- a/package.json
 +++ b/package.json
-@@ -5,7 +5,7 @@
-   "version": "1.4.9",
+@@ -8,7 +8,7 @@
+   },
    "scripts": {
      "build": "node ./scripts/build.mjs",
--    "test": "node --test scripts/test-legacy-request-timeouts.mjs scripts/test-dash-mime-hints.mjs js/i18n/i18nInitRace.test.mjs scripts/test-profile-scoped-store-cache.mjs scripts/test-plugin-service-lifecycle.mjs js/core/debrid/torboxCacheAliases.test.mjs js/data/remote/api/debridApiTimeout.test.mjs js/core/network/httpClientCooldown.test.mjs js/core/auth/supabaseAuthFetch.test.mjs js/core/p2p/p2pCacheServiceCapabilities.test.mjs js/data/local/storeReadMemoization.test.mjs js/core/profile/mediaServerSyncScope.test.mjs js/core/profile/watchProgressSyncProfileScope.test.mjs js/ui/navigation/focusEngineBlurReset.test.mjs js/core/profile/profileSelectionDeletePinGate.test.mjs js/data/repository/traktAuthServiceRefresh.test.mjs && node --test scripts/test-media-server-sync.mjs scripts/test-media-server-provider-ids.mjs scripts/test-media-server-resume-series.mjs scripts/test-media-server-resume-row-title.mjs scripts/test-catalog-order-media-server-rows.mjs scripts/test-media-server-device-id-profile.mjs && npm run test:plugins && npm run test:perf",
-+    "test": "node --test js/core/player/profanityFilter.test.mjs js/core/player/profanityMuteController.test.mjs js/data/local/profanityFilterStore.test.mjs scripts/test-legacy-request-timeouts.mjs scripts/test-dash-mime-hints.mjs js/i18n/i18nInitRace.test.mjs scripts/test-profile-scoped-store-cache.mjs scripts/test-plugin-service-lifecycle.mjs js/core/debrid/torboxCacheAliases.test.mjs js/data/remote/api/debridApiTimeout.test.mjs js/core/network/httpClientCooldown.test.mjs js/core/auth/supabaseAuthFetch.test.mjs js/core/p2p/p2pCacheServiceCapabilities.test.mjs js/data/local/storeReadMemoization.test.mjs js/core/profile/mediaServerSyncScope.test.mjs js/core/profile/watchProgressSyncProfileScope.test.mjs js/ui/navigation/focusEngineBlurReset.test.mjs js/core/profile/profileSelectionDeletePinGate.test.mjs js/data/repository/traktAuthServiceRefresh.test.mjs && node --test scripts/test-media-server-sync.mjs scripts/test-media-server-provider-ids.mjs scripts/test-media-server-resume-series.mjs scripts/test-media-server-resume-row-title.mjs scripts/test-catalog-order-media-server-rows.mjs scripts/test-media-server-device-id-profile.mjs && npm run test:plugins && npm run test:perf",
-     "test:perf": "node --test js/core/util/boundedCache.test.mjs js/data/repository/metaRepository.test.mjs js/data/local/homeCatalogSnapshotStore.test.mjs js/ui/ambient/ambientTickCache.test.mjs js/data/repository/embeddedTrackSupport.test.mjs js/core/diagnostics/frameBudget.test.mjs js/core/network/tmdbNegativeCache.test.mjs js/core/tmdb/tmdbServiceNegativeCache.test.mjs js/ui/images/tvArtworkLazyLoader.test.mjs js/ui/images/tvArtworkLazyLoaderLifecycle.test.mjs js/ui/images/tvPosterRescaler.test.mjs js/ui/images/tvPosterRescalerPool.test.mjs js/core/poster/customPoster.test.mjs js/platform/tvPerformancePolicy.test.mjs js/platform/tvRuntimePerformance.test.mjs js/platform/platformWebOsVersion.test.mjs js/platform/webos/webosPlayerWakeLock.test.mjs js/platform/tvAdaptiveTier.test.mjs js/platform/tvAdaptiveTierBackgroundGap.test.mjs js/platform/tvAdaptiveTierPlayerGuard.test.mjs js/runtime/loadStreamingLibs.test.mjs js/ui/components/loadingIndicatorSprite.test.mjs js/ui/components/sidebarLabelFitCache.test.mjs js/ui/screens/player/subtitleOverlayClearancePerf.test.mjs js/ui/screens/home/cwEnrichmentCacheMemo.test.mjs js/ui/screens/home/continueWatchingSeriesIdentity.test.mjs js/ui/screens/home/homeHeroBadges.test.mjs js/ui/screens/home/homeHeroBackdropBitmap.test.mjs js/ui/screens/home/homeHeroBackdropCanvasRelease.test.mjs js/ui/screens/home/homeHeroLogoRescale.test.mjs js/ui/screens/home/homeHeroMdbRatingDecouple.test.mjs js/ui/screens/home/homeArtworkLifecycle.test.mjs js/ui/screens/home/homeArtworkRetention.test.mjs js/ui/screens/home/homeTrailerLayerLifecycle.test.mjs js/ui/screens/home/homeNavigationTrailerPause.test.mjs js/ui/screens/home/homeMountedTrailerLayerSet.test.mjs js/ui/screens/home/homeRouteReturnSettle.test.mjs js/ui/screens/home/homeRowWindow.test.mjs js/ui/screens/home/homeLegacyRowMarkup.test.mjs js/ui/screens/home/homeGridColumns.test.mjs js/ui/screens/home/heroDescriptionAutoScrollRaf.test.mjs js/ui/screens/home/heroDescriptionAutoScrollTimers.test.mjs js/ui/screens/stream/streamBadgePreloadScope.test.mjs js/ui/screens/stream/streamFilterAndScrollRaf.test.mjs js/data/remote/supabase/profileBackgroundBlobCleanup.test.mjs && node scripts/test-legacy-css-colors.mjs",
+-    "test": "node --test scripts/test-legacy-request-timeouts.mjs scripts/test-dash-mime-hints.mjs js/core/streams/clearKeys.test.mjs js/core/player/clearKeyPlayback.test.mjs js/i18n/i18nInitRace.test.mjs scripts/test-profile-scoped-store-cache.mjs scripts/test-plugin-service-lifecycle.mjs js/core/debrid/torboxCacheAliases.test.mjs js/data/remote/api/debridApiTimeout.test.mjs js/core/network/httpClientCooldown.test.mjs js/core/network/networkSpeedTestAbort.test.mjs js/core/auth/supabaseAuthFetch.test.mjs js/core/p2p/p2pCacheServiceCapabilities.test.mjs js/data/local/storeReadMemoization.test.mjs js/core/profile/mediaServerSyncScope.test.mjs js/core/profile/watchProgressSyncProfileScope.test.mjs js/ui/navigation/focusEngineBlurReset.test.mjs js/core/profile/profileSelectionDeletePinGate.test.mjs js/data/repository/traktAuthServiceRefresh.test.mjs js/platform/tizen/tizenProbeAndRedirect.test.mjs && node --test scripts/test-media-server-sync.mjs scripts/test-media-server-provider-ids.mjs scripts/test-media-server-resume-series.mjs scripts/test-media-server-resume-row-title.mjs scripts/test-catalog-order-media-server-rows.mjs scripts/test-media-server-device-id-profile.mjs && npm run test:plugins && npm run test:perf",
++    "test": "node --test js/core/player/profanityFilter.test.mjs js/core/player/profanityMuteController.test.mjs js/data/local/profanityFilterStore.test.mjs scripts/test-legacy-request-timeouts.mjs scripts/test-dash-mime-hints.mjs js/core/streams/clearKeys.test.mjs js/core/player/clearKeyPlayback.test.mjs js/i18n/i18nInitRace.test.mjs scripts/test-profile-scoped-store-cache.mjs scripts/test-plugin-service-lifecycle.mjs js/core/debrid/torboxCacheAliases.test.mjs js/data/remote/api/debridApiTimeout.test.mjs js/core/network/httpClientCooldown.test.mjs js/core/network/networkSpeedTestAbort.test.mjs js/core/auth/supabaseAuthFetch.test.mjs js/core/p2p/p2pCacheServiceCapabilities.test.mjs js/data/local/storeReadMemoization.test.mjs js/core/profile/mediaServerSyncScope.test.mjs js/core/profile/watchProgressSyncProfileScope.test.mjs js/ui/navigation/focusEngineBlurReset.test.mjs js/core/profile/profileSelectionDeletePinGate.test.mjs js/data/repository/traktAuthServiceRefresh.test.mjs js/platform/tizen/tizenProbeAndRedirect.test.mjs && node --test scripts/test-media-server-sync.mjs scripts/test-media-server-provider-ids.mjs scripts/test-media-server-resume-series.mjs scripts/test-media-server-resume-row-title.mjs scripts/test-catalog-order-media-server-rows.mjs scripts/test-media-server-device-id-profile.mjs && npm run test:plugins && npm run test:perf",
+     "test:perf": "node --test js/core/util/boundedCache.test.mjs js/data/repository/metaRepository.test.mjs js/data/local/homeCatalogSnapshotStore.test.mjs js/ui/ambient/ambientTickCache.test.mjs js/data/repository/embeddedTrackSupport.test.mjs js/core/diagnostics/frameBudget.test.mjs js/core/network/tmdbNegativeCache.test.mjs js/core/tmdb/tmdbServiceNegativeCache.test.mjs js/ui/images/tvArtworkLazyLoader.test.mjs js/ui/images/tvArtworkLazyLoaderLifecycle.test.mjs js/ui/images/tvPosterRescaler.test.mjs js/ui/images/tvPosterRescalerPool.test.mjs js/core/poster/customPoster.test.mjs js/platform/tvPerformancePolicy.test.mjs js/platform/tvRuntimePerformance.test.mjs js/platform/platformWebOsVersion.test.mjs js/platform/webos/webosPlayerWakeLock.test.mjs js/platform/tvAdaptiveTier.test.mjs js/platform/tvAdaptiveTierBackgroundGap.test.mjs js/platform/tvAdaptiveTierPlayerGuard.test.mjs js/runtime/loadStreamingLibs.test.mjs js/ui/components/loadingIndicatorSprite.test.mjs js/ui/components/sidebarLabelFitCache.test.mjs js/ui/components/nuvioDialogPointerHover.test.mjs js/ui/screens/player/subtitleOverlayClearancePerf.test.mjs js/ui/screens/home/cwEnrichmentCacheMemo.test.mjs js/ui/screens/home/continueWatchingSeriesIdentity.test.mjs js/ui/screens/home/homeHeroBadges.test.mjs js/ui/screens/home/homeHeroBackdropBitmap.test.mjs js/ui/screens/home/homeHeroBackdropCanvasRelease.test.mjs js/ui/screens/home/homeHeroLogoRescale.test.mjs js/ui/screens/home/homeHeroMdbRatingDecouple.test.mjs js/ui/screens/home/homeArtworkLifecycle.test.mjs js/ui/screens/home/homeArtworkRetention.test.mjs js/ui/screens/home/homeTrailerLayerLifecycle.test.mjs js/ui/screens/home/homeNavigationTrailerPause.test.mjs js/ui/screens/home/homeMountedTrailerLayerSet.test.mjs js/ui/screens/home/homeRouteReturnSettle.test.mjs js/ui/screens/home/homeRowWindow.test.mjs js/ui/screens/home/homePointerHoverStability.test.mjs js/ui/screens/home/homePointerLongPress.test.mjs js/ui/screens/home/homePointerHoldFollowup.test.mjs js/ui/screens/home/homeLegacyRowMarkup.test.mjs js/ui/screens/home/homeGridColumns.test.mjs js/ui/screens/home/heroDescriptionAutoScrollRaf.test.mjs js/ui/screens/home/heroDescriptionAutoScrollTimers.test.mjs js/ui/screens/stream/streamBadgePreloadScope.test.mjs js/ui/screens/stream/streamFilterAndScrollRaf.test.mjs js/data/remote/supabase/profileBackgroundBlobCleanup.test.mjs && node scripts/test-legacy-css-colors.mjs",
      "test:ambient": "node scripts/test-ambient-legacy-tizen.mjs && node scripts/test-tizen-ambient-screensaver.mjs && node scripts/test-tizen-ambient-exit.mjs && node scripts/test-oct16-ui-parity.mjs",
      "test:boot-guard": "node --test scripts/test-boot-guard.mjs scripts/test-webos-timezone-shim.mjs",
 diff --git a/res/values/strings.xml b/res/values/strings.xml
-index 430940e..0b1f4ff 100644
+index 430940e4..0b1f4ffc 100644
 --- a/res/values/strings.xml
 +++ b/res/values/strings.xml
 @@ -3527,4 +3527,83 @@
@@ -1063,5 +1063,5 @@ index 430940e..0b1f4ff 100644
 +    <string name="profanity_toggle_on">Profanity filter: On</string>
  </resources>
 -- 
-2.43.0
+2.56.1
 

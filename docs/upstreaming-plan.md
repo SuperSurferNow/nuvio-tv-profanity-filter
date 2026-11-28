@@ -4,6 +4,11 @@ Goal: the filter ships in the official Nuvio TV app for **Samsung Tizen and LG w
 
 ## Where things stand
 
+- **Upstream status (2026-11-28):**
+  - Feature request: [NuvioTVSmart#1802](https://github.com/NuvioMedia/NuvioTVSmart/issues/1802).
+  - Draft PR: [NuvioTVSmart#1803](https://github.com/NuvioMedia/NuvioTVSmart/pull/1803), from [SuperSurferNow/NuvioTVSmart](https://github.com/SuperSurferNow/NuvioTVSmart) `feature/profanity-filter`.
+  - Both are waiting for a maintainer. The PR template check stays red until the request is approved, because the "Approved feature/change" box is left unticked on purpose.
+
 - The filter works as a patch on Nuvio TV 1.4.9 (`tv-app/patches/0001-profanity-filter.patch`). This repo's workflow builds it for **Samsung Tizen (`.wgt`) and LG webOS (`.ipk`)**. It covers every subtitle path in that app: add-on, embedded, ASS/SSA, and native text tracks drawn by the TV itself.
 - It is **off by default**. Until it is turned on in Settings, the app is identical to upstream: no details-page button, no Audio-menu entry, no rating lookups, no subtitle changes. Once on, nothing is filtered until a title is switched on by hand. Automatic TV-MA filtering is opt-in.
 - Tested by unit tests, upstream's `npm test`, and in a desktop browser. **Not yet tested on a real Samsung or LG TV.** Upstream requires that, and the Samsung mute path is the riskiest part.

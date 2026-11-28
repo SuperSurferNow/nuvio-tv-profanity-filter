@@ -1,12 +1,3 @@
-<!--
-PR description for NuvioMedia/NuvioTVSmart, following .github/PULL_REQUEST_TEMPLATE.md.
-Before opening the PR:
-  - replace every TODO: the approval link, and real TV test results (model, OS version);
-  - tick the boxes marked "(tick after approval)" only once a maintainer has approved;
-  - attach the screenshots in ./screenshots (GitHub uploads them when dragged into the editor).
-Delete this comment.
--->
-
 ## Summary
 
 Adds an optional, **off-by-default** profanity filter. When the user turns it on and enables it for a title, it uses the active subtitles to mute the audio around listed words and to censor them in the subtitle text. While it is off, nothing changes: no UI, no rating lookups, no subtitle or playback changes.
@@ -15,7 +6,7 @@ Adds an optional, **off-by-default** profanity filter. When the user turns it on
 
 - [ ] Translation/localization only
 - [ ] Critical bug fix
-- [ ] Approved feature/change <!-- (tick after approval) -->
+- [ ] Approved feature/change <!-- ticked only once approved in #1802 -->
 
 ## Affected area
 
@@ -43,7 +34,7 @@ Families who want to watch mature titles without strong language have no option 
 
 ## Issue or approval
 
-TODO: Approved in #___ (NuvioTVSmart feature request). Related: NuvioMedia/NuvioTV#2798.
+**Approval requested in #1802** (feature request), not approved yet. This PR is a draft so the code can be reviewed alongside that request; I'll only mark it ready if it's approved. Related: NuvioMedia/NuvioTV#2798.
 
 ## Reproduction steps
 
@@ -94,9 +85,9 @@ No way to filter profanity.
 - [ ] UI changed only to fix a documented glitch/bug
 - [ ] Behavior changed only to fix a documented bug/regression
 - [ ] Playback changed only to fix a documented bug/regression
-- [ ] UI change has explicit maintainer approval <!-- (tick after approval) -->
-- [ ] Behavior change has explicit maintainer approval <!-- (tick after approval) -->
-- [ ] Playback change has explicit maintainer approval <!-- (tick after approval) -->
+- [ ] UI change has explicit maintainer approval <!-- ticked only once approved in #1802 -->
+- [ ] Behavior change has explicit maintainer approval <!-- ticked only once approved in #1802 -->
+- [ ] Playback change has explicit maintainer approval <!-- ticked only once approved in #1802 -->
 
 ## Installer, packaging, or wrapper impact
 
@@ -113,14 +104,14 @@ No way to filter profanity.
 ## Policy check
 
 - [x] I have read and understood `CONTRIBUTING.md`.
-- [ ] This PR fits the current PR policy or has explicit maintainer approval. <!-- (tick after approval) -->
+- [ ] This PR fits the current PR policy or has explicit maintainer approval. <!-- ticked only once approved in #1802 -->
 - [x] This PR is small, focused, and limited to one issue. <!-- One feature, in four commits: core, settings, player, details page. Happy to split into separate PRs. -->
 - [x] This PR does not bundle unrelated refactors, cleanups, formatting, or drive-by changes.
 - [x] This PR does not add dependencies, architecture changes, platform rewrites, installer rewrites, or broad refactors without approval.
-- [ ] This PR does not change UI unless it fixes a linked glitch/bug or has explicit approval. <!-- (tick after approval) -->
-- [ ] This PR does not change behavior unless it fixes a linked bug/regression or has explicit approval. <!-- (tick after approval) -->
-- [ ] This PR does not change playback unless it fixes a linked bug/regression or has explicit approval. <!-- (tick after approval) -->
-- [ ] This PR does not change installer, packaging, app identifiers, release flow, or wrapper behavior without clear need or approval. <!-- (tick after approval) -->
+- [ ] This PR does not change UI unless it fixes a linked glitch/bug or has explicit approval. <!-- ticked only once approved in #1802 -->
+- [ ] This PR does not change behavior unless it fixes a linked bug/regression or has explicit approval. <!-- ticked only once approved in #1802 -->
+- [ ] This PR does not change playback unless it fixes a linked bug/regression or has explicit approval. <!-- ticked only once approved in #1802 -->
+- [ ] This PR does not change installer, packaging, app identifiers, release flow, or wrapper behavior without clear need or approval. <!-- ticked only once approved in #1802 -->
 - [x] I included a linked issue, reproduction steps, and testing notes if this is a critical bug fix.
 - [x] I listed the testing performed below.
 
@@ -135,15 +126,19 @@ No way to filter profanity.
 
 ### Devices / platforms tested
 
-- Chrome (Playwright, headless) on Linux, browser development mode: everything listed under Manual test flow.
-- TODO: Samsung `<model>`, Tizen `<version>`, installed with the Nuvio TV Installer (Custom Installation), playing an MKV via AVPlay and an HLS stream.
-- TODO: LG `<model>`, webOS `<version>`, installed with the Nuvio TV Installer.
+- **Chrome (Playwright, headless) on Linux, browser development mode:** everything listed under Manual test flow.
+- **Samsung TV, earlier build of this change, installed with the Nuvio TV Installer (Custom Installation):**
+  - Censoring worked, but muting did not: the TV did not mute through `tvaudiocontrol.setMute`.
+  - That result is why this version checks the mute, falls back to `setVolume(0)`, and reports the reason on screen if both fail.
+  - This version has **not** been re-tested on that TV yet, and I'll add the model, the Tizen version and the result here.
+- **LG webOS:** not tested on hardware yet. The `.ipk` builds, and the webOS code paths (element volume, native text tracks) were exercised in the browser.
 
 ### Commands tested
 
 ```sh
 npm run lint
 npm test            # includes the new profanityFilter / profanityMuteController / profanityFilterStore tests
+                    # (homeHeroBackdropBitmap.test.mjs fails intermittently under load; it does on unmodified main too)
 npx prettier --check <changed files>
 npm run build
 npm run package:tizen
@@ -164,14 +159,29 @@ npm run package:webos
 
 ## Screenshots / Video
 
-TODO: attach `screenshots/1-settings-off-default.png` … `6-player-muted-censored.png`:
+**Settings, default (off)**
 
-1. Settings, default (off).
-2. Settings, on.
-3. Settings, censoring options.
-4. Details page switch.
-5. Player Audio menu.
-6. Player muted with censored subtitle and "Filtered" badge.
+![Settings, default (off)](https://raw.githubusercontent.com/SuperSurferNow/nuvio-tv-profanity-filter/8e9b6de7b4d4cb108a6aca905116c3f5baa2d428/tv-app/upstream-pr/screenshots/1-settings-off-default.png)
+
+**Settings, on**
+
+![Settings, on](https://raw.githubusercontent.com/SuperSurferNow/nuvio-tv-profanity-filter/8e9b6de7b4d4cb108a6aca905116c3f5baa2d428/tv-app/upstream-pr/screenshots/2-settings-on.png)
+
+**Settings, censoring options**
+
+![Settings, censoring options](https://raw.githubusercontent.com/SuperSurferNow/nuvio-tv-profanity-filter/8e9b6de7b4d4cb108a6aca905116c3f5baa2d428/tv-app/upstream-pr/screenshots/3-settings-on-options.png)
+
+**Details page switch**
+
+![Details page switch](https://raw.githubusercontent.com/SuperSurferNow/nuvio-tv-profanity-filter/8e9b6de7b4d4cb108a6aca905116c3f5baa2d428/tv-app/upstream-pr/screenshots/4-details-switch-on.png)
+
+**Player Audio menu**
+
+![Player Audio menu](https://raw.githubusercontent.com/SuperSurferNow/nuvio-tv-profanity-filter/8e9b6de7b4d4cb108a6aca905116c3f5baa2d428/tv-app/upstream-pr/screenshots/5-player-audio-menu.png)
+
+**Player muted, censored subtitle, Filtered badge**
+
+![Player muted, censored subtitle, Filtered badge](https://raw.githubusercontent.com/SuperSurferNow/nuvio-tv-profanity-filter/8e9b6de7b4d4cb108a6aca905116c3f5baa2d428/tv-app/upstream-pr/screenshots/6-player-muted-censored.png)
 
 ## Logs
 
@@ -194,4 +204,6 @@ None.
 
 ## Linked issues
 
-TODO: #___ (approved feature request). Related: NuvioMedia/NuvioTV#2798.
+Approval requested in #1802. Related: NuvioMedia/NuvioTV#2798.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

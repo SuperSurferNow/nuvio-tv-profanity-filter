@@ -1,6 +1,6 @@
-From 640577b39d02a6a781d072eaef726051c96fcc23 Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Fri, 27 Nov 2026 05:48:31 +0000
+From bfc419cbdbab3d49343889170d3c2ab053bbcd4b Mon Sep 17 00:00:00 2001
+From: SuperSurferNow <104776566+SuperSurferNow@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 08:20:02 +0300
 Subject: [PATCH 4/4] feat(detail): add a per-title profanity filter switch
 
 Shown next to the library button only when the filter is enabled in
@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/js/ui/screens/detail/detailProfanityFilter.js b/js/ui/screens/detail/detailProfanityFilter.js
 new file mode 100644
-index 0000000..e3e9b72
+index 00000000..e3e9b720
 --- /dev/null
 +++ b/js/ui/screens/detail/detailProfanityFilter.js
 @@ -0,0 +1,119 @@
@@ -140,7 +140,7 @@ index 0000000..e3e9b72
 +  return true;
 +}
 diff --git a/js/ui/screens/detail/metaDetailsScreenMethods-07-merge-stream-items.js b/js/ui/screens/detail/metaDetailsScreenMethods-07-merge-stream-items.js
-index 07e3f0d..03a4d00 100644
+index 07e3f0d8..03a4d00c 100644
 --- a/js/ui/screens/detail/metaDetailsScreenMethods-07-merge-stream-items.js
 +++ b/js/ui/screens/detail/metaDetailsScreenMethods-07-merge-stream-items.js
 @@ -1,4 +1,5 @@
@@ -162,7 +162,7 @@ index 07e3f0d..03a4d00 100644
                ${externalRatings}
                <div class="series-detail-description" data-action="openSynopsis" dir="${contentTextDirection(heroDescription)}"><span class="detail-synopsis-preview">${escapeHtml(heroDescription)}</span><span class="detail-synopsis-more" hidden>${escapeHtml(t("hero_synopsis_read_more"))}</span></div>
 diff --git a/js/ui/screens/detail/metaDetailsScreenMethods-26-on-key-down.js b/js/ui/screens/detail/metaDetailsScreenMethods-26-on-key-down.js
-index 0356fca..627dd56 100644
+index 0356fca5..627dd56a 100644
 --- a/js/ui/screens/detail/metaDetailsScreenMethods-26-on-key-down.js
 +++ b/js/ui/screens/detail/metaDetailsScreenMethods-26-on-key-down.js
 @@ -1,4 +1,5 @@
@@ -186,5 +186,5 @@ index 0356fca..627dd56 100644
          const profileId = ProfileManager.getActiveProfileId();
          const token = this.detailLoadToken;
 -- 
-2.43.0
+2.56.1
 

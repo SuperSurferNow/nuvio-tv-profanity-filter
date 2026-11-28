@@ -1,6 +1,6 @@
-From 9df3f803bfb599730223040d0503e8a90176b915 Mon Sep 17 00:00:00 2001
-From: Claude <noreply@anthropic.com>
-Date: Fri, 27 Nov 2026 05:48:31 +0000
+From e0fa577acf968efd08bbc81ea1fac65c47988c4d Mon Sep 17 00:00:00 2001
+From: SuperSurferNow <104776566+SuperSurferNow@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 08:20:02 +0300
 Subject: [PATCH 1/4] feat(subtitles): add profanity matching, censoring and
  mute scheduling
 
@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 
 diff --git a/js/core/player/profanityFilter.js b/js/core/player/profanityFilter.js
 new file mode 100644
-index 0000000..91b5510
+index 00000000..91b55102
 --- /dev/null
 +++ b/js/core/player/profanityFilter.js
 @@ -0,0 +1,541 @@
@@ -571,7 +571,7 @@ index 0000000..91b5510
 +export const PROFANITY_RATING_OPTIONS = Object.freeze(["TV-MA", "R", "NC-17", "TV-14", "PG-13"]);
 diff --git a/js/core/player/profanityFilter.test.mjs b/js/core/player/profanityFilter.test.mjs
 new file mode 100644
-index 0000000..7e609ea
+index 00000000..7e609ea3
 --- /dev/null
 +++ b/js/core/player/profanityFilter.test.mjs
 @@ -0,0 +1,159 @@
@@ -736,7 +736,7 @@ index 0000000..7e609ea
 +});
 diff --git a/js/core/player/profanityMuteController.js b/js/core/player/profanityMuteController.js
 new file mode 100644
-index 0000000..536e32a
+index 00000000..536e32a4
 --- /dev/null
 +++ b/js/core/player/profanityMuteController.js
 @@ -0,0 +1,307 @@
@@ -1049,7 +1049,7 @@ index 0000000..536e32a
 +}
 diff --git a/js/core/player/profanityMuteController.test.mjs b/js/core/player/profanityMuteController.test.mjs
 new file mode 100644
-index 0000000..775ce19
+index 00000000..775ce19f
 --- /dev/null
 +++ b/js/core/player/profanityMuteController.test.mjs
 @@ -0,0 +1,160 @@
@@ -1214,5 +1214,5 @@ index 0000000..775ce19
 +  assert.equal(video.volume, 1);
 +});
 -- 
-2.43.0
+2.56.1
 
