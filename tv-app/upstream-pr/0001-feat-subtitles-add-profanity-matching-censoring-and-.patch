@@ -1,0 +1,1218 @@
+From 9df3f803bfb599730223040d0503e8a90176b915 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 27 Nov 2026 05:48:31 +0000
+Subject: [PATCH 1/4] feat(subtitles): add profanity matching, censoring and
+ mute scheduling
+
+Pure modules with no DOM or player access: an English word list in
+switchable categories, whole-word matching that avoids false hits such as
+"class" or "Scunthorpe", censor styles (stars, substitute, [bleep],
+remove), per-word mute windows estimated from the cue text, and a mute
+scheduler that sleeps until the next boundary. Covered by unit tests.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ js/core/player/profanityFilter.js             | 541 ++++++++++++++++++
+ js/core/player/profanityFilter.test.mjs       | 159 +++++
+ js/core/player/profanityMuteController.js     | 307 ++++++++++
+ .../player/profanityMuteController.test.mjs   | 160 ++++++
+ 4 files changed, 1167 insertions(+)
+ create mode 100644 js/core/player/profanityFilter.js
+ create mode 100644 js/core/player/profanityFilter.test.mjs
+ create mode 100644 js/core/player/profanityMuteController.js
+ create mode 100644 js/core/player/profanityMuteController.test.mjs
+
+diff --git a/js/core/player/profanityFilter.js b/js/core/player/profanityFilter.js
+new file mode 100644
+index 0000000..91b5510
+--- /dev/null
++++ b/js/core/player/profanityFilter.js
+@@ -0,0 +1,541 @@
++/**
++ * Subtitle-driven profanity filter.
++ *
++ * Pure module (no DOM, no player, no storage) so it can be unit tested in
++ * Node and reused by every subtitle path in the player.
++ *
++ * Ideas borrowed from existing tools for other players:
++ * - Kodi "Mute Profanity": mute the audio while a subtitle containing a
++ *   filtered word is on screen ("line" precision).
++ * - vulgarr (Plex/Jellyfin): mute only around the word itself instead of the
++ *   whole line, with configurable padding ("word" precision, estimated here
++ *   from the word's position inside the cue).
++ * - Advanced Profanity Filter (browser): censor / substitute / remove filter
++ *   methods, an allow list and custom words with wildcards.
++ * - Clean Media Player: word categories (strong language, mild language,
++ *   slurs, religious exclamations) that can be switched on individually.
++ *
++ * Every regular expression here avoids lookbehind, named groups, the `s` flag
++ * and Unicode property escapes: older Samsung Tizen engines (Chromium 47-69)
++ * do not support them and esbuild does not transpile regex syntax.
++ */
++
++export const PROFANITY_CATEGORIES = Object.freeze(["strong", "slurs", "mild", "religious"]);
++// "censor" (first letter kept) is now "stars" plus showFirstLetter; it is
++// still accepted as an alias for older saved settings.
++export const PROFANITY_MASK_STYLES = Object.freeze(["stars", "substitute", "bleep", "remove"]);
++export const PROFANITY_MUTE_PRECISIONS = Object.freeze(["word", "line"]);
++
++const LETTER = "a-z0-9\\u00c0-\\u024f";
++const LEADING_BOUNDARY = `(^|[^${LETTER}])`;
++const TRAILING_BOUNDARY = `(?=$|[^${LETTER}])`;
++
++// Minimum time a single word is assumed to take when its position inside a
++// cue is estimated. Short cues with long lines would otherwise produce
++// windows far shorter than the spoken word.
++const MIN_WORD_SECONDS = 0.3;
++// Ranges closer than this are merged so the audio does not flicker on/off
++// between two filtered words in the same sentence.
++const MERGE_GAP_SECONDS = 0.2;
++
++function preserveCase(source, replacement) {
++  const text = String(source || "");
++  if (!text || !replacement) {
++    return replacement;
++  }
++  const letters = text.replace(/[^a-z]/gi, "");
++  if (letters.length > 1 && letters === letters.toUpperCase()) {
++    return replacement.toUpperCase();
++  }
++  if (/^[A-Z]/.test(text)) {
++    return replacement.charAt(0).toUpperCase() + replacement.slice(1);
++  }
++  return replacement;
++}
++
++function rootSubstitute(rootPattern, replacement) {
++  const root = new RegExp(rootPattern, "i");
++  return (match) => match.replace(root, (found) => preserveCase(found, replacement));
++}
++
++/**
++ * Built-in word list. `pattern` is a regex fragment (non-capturing groups
++ * only) matched as a whole token. `focus`, when set, limits masking to part of
++ * a phrase ("oh my g**" instead of masking the whole phrase). `sub` is the
++ * family-friendly substitution used by the "substitute" style.
++ */
++export const PROFANITY_WORDS = Object.freeze([
++  // Religious exclamations: phrases first so they win over single words.
++  {
++    id: "omg",
++    category: "religious",
++    pattern:
++      "oh,?\\s+my\\s+(?:god|lord)|oh,?\\s+(?:god|lord)|my\\s+god|good\\s+god|thank\\s+god|for\\s+god'?s\\s+sake|god\\s+almighty",
++    focus: "god|lord",
++    sub: (match) =>
++      match
++        .replace(/god/i, (found) => preserveCase(found, "gosh"))
++        .replace(/lord/i, (found) => preserveCase(found, "gosh"))
++  },
++  {
++    id: "jesus",
++    category: "religious",
++    pattern: "jesus(?:\\s+h\\.?)?(?:\\s+christ)?|christ(?:\\s+almighty)?|jeez(?:us)?",
++    focus: "jesus|christ|jeez",
++    sub: (match) => preserveCase(match, "geez")
++  },
++  // Strong language.
++  {
++    id: "motherfucker",
++    category: "strong",
++    pattern: "m[ou]th(?:er|a)\\s?-?f+[u*]+c*k+[a-z']*",
++    sub: (match) => preserveCase(match, "mother-trucker")
++  },
++  {
++    id: "fuck",
++    category: "strong",
++    pattern: "[a-z]*f+u+c+k+[a-z']*",
++    sub: rootSubstitute("f+u+c+k+", "freak")
++  },
++  {
++    id: "fck",
++    category: "strong",
++    pattern: "f(?:ck|kn|kin|cking|ckin|uk|ukin|uking|ux)[a-z']*|wtf|stfu|fml",
++    sub: () => "freak"
++  },
++  {
++    id: "shit",
++    category: "strong",
++    pattern: "(?:bull|horse|dip|chicken|ape|bat|dog|jack|cow|pig|dumb|holy)?sh[i1!]t+[a-z']*",
++    sub: (match) => {
++      if (/^bull/i.test(match)) return preserveCase(match, "baloney");
++      if (/t(?:ty|tier|tiest)$/i.test(match)) return preserveCase(match, "crummy");
++      if (/(?:head|face|bag|hole)s?$/i.test(match)) return preserveCase(match, "jerk");
++      return match.replace(/sh[i1!]+t+/i, (found) => preserveCase(found, "shoot"));
++    }
++  },
++  { id: "cunt", category: "strong", pattern: "cunts?|cunty", sub: () => "jerk" },
++  { id: "cock", category: "strong", pattern: "cocks?|cocksuck(?:er|ers|ing)?", sub: () => "jerk" },
++  { id: "pussy", category: "strong", pattern: "puss(?:y|ies)", sub: () => "wimp" },
++  { id: "twat", category: "strong", pattern: "twats?", sub: () => "jerk" },
++  {
++    id: "wanker",
++    category: "strong",
++    pattern: "wank(?:er|ers|ing|ed)?|tossers?",
++    sub: () => "jerk"
++  },
++  {
++    id: "whore",
++    category: "strong",
++    pattern: "whor(?:e|es|ing)|sluts?|slutty",
++    sub: () => "tramp"
++  },
++  // Already-censored text in the source subtitle ("f***ing", "****"). It is
++  // still profanity on the audio track, so it must trigger a mute.
++  {
++    id: "censored",
++    category: "strong",
++    pattern: "[a-z]*\\*{2,}[a-z]*|[a-z]+[*#@$]+[a-z]+",
++    sub: (match) => (/in'?g?$/i.test(match) ? "freaking" : "freak")
++  },
++  // Slurs. Substitution is not offered for these; the censor style is used.
++  { id: "nword", category: "slurs", pattern: "nigg(?:a|as|ah|az|er|ers|uh)" },
++  { id: "fslur", category: "slurs", pattern: "fag(?:s|got|gots|gy)?" },
++  { id: "rslur", category: "slurs", pattern: "retard(?:s|ed)?" },
++  {
++    id: "eslurs",
++    category: "slurs",
++    pattern: "spics?|chinks?|kikes?|wetbacks?|trann(?:y|ies)|dykes?|gooks?"
++  },
++  // Mild language.
++  {
++    id: "goddamn",
++    category: "mild",
++    pattern: "god\\s?-?dam(?:n|mit|nit|ned|n'd|n-it)?|god\\s+damn(?:it|ed)?",
++    sub: (match) => preserveCase(match, "gosh darn")
++  },
++  {
++    id: "damn",
++    category: "mild",
++    pattern: "dam(?:n|ned|nit|mit|n'd|ns)|dammit",
++    sub: rootSubstitute("dam+n?", "darn")
++  },
++  {
++    id: "ass",
++    category: "mild",
++    pattern:
++      "ass|asses|arse|arses|ass\\s?holes?|arseholes?|jackass(?:es)?|dumbass(?:es)?|smartass(?:es)?|fatass(?:es)?|kickass|badass(?:es)?|asswipes?|asshats?",
++    sub: (match) =>
++      /hole|wipe|hat|jack|dumb|smart|fat/i.test(match)
++        ? preserveCase(match, "jerk")
++        : preserveCase(match, "butt")
++  },
++  {
++    id: "bitch",
++    category: "mild",
++    pattern: "son\\s+of\\s+a\\s+bitch|sonofabitch|bitch(?:es|y|ing|ed|in')?|biatch",
++    sub: (match) =>
++      /son/i.test(match) ? preserveCase(match, "son of a gun") : preserveCase(match, "jerk")
++  },
++  { id: "bastard", category: "mild", pattern: "bastards?", sub: () => "jerk" },
++  { id: "dick", category: "mild", pattern: "dicks?|dickheads?|dickhole", sub: () => "jerk" },
++  {
++    id: "piss",
++    category: "mild",
++    pattern: "piss(?:ed|es|ing|y|er)?",
++    sub: rootSubstitute("piss", "tick")
++  },
++  { id: "hell", category: "mild", pattern: "hell|hells|hellhole", sub: () => "heck" },
++  {
++    id: "crap",
++    category: "mild",
++    pattern: "crap|craps|crappy|crapped",
++    sub: rootSubstitute("crap", "crud")
++  },
++  { id: "prick", category: "mild", pattern: "pricks?", sub: () => "jerk" },
++  { id: "douche", category: "mild", pattern: "douche(?:s|bag|bags)?", sub: () => "jerk" },
++  {
++    id: "british",
++    category: "mild",
++    pattern: "bollocks|bugger(?:s|ed)?|sod\\s+off",
++    sub: () => "darn"
++  }
++]);
++
++export const DEFAULT_PROFANITY_CATEGORIES = Object.freeze(["strong", "slurs", "mild"]);
++
++function escapeRegex(value) {
++  return String(value || "").replace(/[.+?^${}()|[\]\\]/g, "\\$&");
++}
++
++/** "frak*" style custom words: `*` is a wildcard for the rest of the word. */
++export function customWordToPattern(word) {
++  const cleaned = String(word || "")
++    .trim()
++    .toLowerCase()
++    .replace(/\s+/g, " ");
++  if (!cleaned || cleaned.replace(/\*/g, "").length < 2) {
++    return "";
++  }
++  return escapeRegex(cleaned).replace(/\*/g, "[a-z']*").replace(/ /g, "\\s+");
++}
++
++export function normalizeWordList(value) {
++  const source = Array.isArray(value) ? value : String(value || "").split(/[,\n;]+/);
++  const seen = new Set();
++  const result = [];
++  source.forEach((entry) => {
++    const word = String(entry || "")
++      .trim()
++      .toLowerCase()
++      .replace(/\s+/g, " ");
++    if (!word || word.length > 40 || seen.has(word)) {
++      return;
++    }
++    seen.add(word);
++    result.push(word);
++  });
++  return result.slice(0, 200);
++}
++
++const matcherCache = new Map();
++
++/**
++ * Compiles the enabled word list into one global regex. The result is cached
++ * per configuration, so callers can ask for it on every cue render.
++ */
++export function createProfanityMatcher({
++  categories = DEFAULT_PROFANITY_CATEGORIES,
++  customWords = [],
++  allowedWords = []
++} = {}) {
++  const enabledCategories = (Array.isArray(categories) ? categories : []).filter((category) =>
++    PROFANITY_CATEGORIES.includes(category)
++  );
++  const custom = normalizeWordList(customWords);
++  const allowed = normalizeWordList(allowedWords);
++  const cacheKey = JSON.stringify([enabledCategories.slice().sort(), custom, allowed]);
++  if (matcherCache.has(cacheKey)) {
++    return matcherCache.get(cacheKey);
++  }
++  const entries = [];
++  custom.forEach((word, index) => {
++    const pattern = customWordToPattern(word);
++    if (pattern) {
++      entries.push({ id: `custom-${index}`, category: "custom", pattern });
++    }
++  });
++  PROFANITY_WORDS.forEach((entry) => {
++    if (enabledCategories.includes(entry.category)) {
++      entries.push(entry);
++    }
++  });
++  let regex = null;
++  if (entries.length) {
++    const body = entries.map((entry) => `(${entry.pattern})`).join("|");
++    regex = new RegExp(`${LEADING_BOUNDARY}(${body})${TRAILING_BOUNDARY}`, "gi");
++  }
++  const allowedSet = new Set(allowed);
++  const matcher = { regex, entries, allowed: allowedSet, key: cacheKey };
++  if (matcherCache.size > 16) {
++    matcherCache.clear();
++  }
++  matcherCache.set(cacheKey, matcher);
++  return matcher;
++}
++
++/**
++ * Returns every filtered word in `text` as { start, end, word, entry }, with
++ * `start`/`end` as character offsets into `text`.
++ */
++export function findProfanity(text, matcher) {
++  const source = String(text || "");
++  if (!source || !matcher?.regex) {
++    return [];
++  }
++  const regex = matcher.regex;
++  regex.lastIndex = 0;
++  const found = [];
++  let match = regex.exec(source);
++  let guard = 0;
++  while (match && guard < 500) {
++    guard += 1;
++    const lead = match[1] || "";
++    const word = match[2] || "";
++    if (!word) {
++      regex.lastIndex += 1;
++      match = regex.exec(source);
++      continue;
++    }
++    const start = match.index + lead.length;
++    let entry = null;
++    for (let index = 0; index < matcher.entries.length; index += 1) {
++      if (match[index + 3] !== undefined) {
++        entry = matcher.entries[index];
++        break;
++      }
++    }
++    if (!matcher.allowed.has(word.toLowerCase().replace(/\s+/g, " "))) {
++      found.push({ start, end: start + word.length, word, entry });
++    }
++    regex.lastIndex = start + word.length;
++    match = regex.exec(source);
++  }
++  return found;
++}
++
++export function containsProfanity(text, matcher) {
++  return findProfanity(text, matcher).length > 0;
++}
++
++// Hides every letter ("****"), or every letter but the first of each word
++// ("s** o* a b****") when showFirstLetter is on.
++function maskLetters(value, keepFirst) {
++  return String(value || "").replace(/[a-z0-9À-ɏ*#@$!']+/gi, (word) =>
++    keepFirst ? word.charAt(0) + word.slice(1).replace(/./g, "*") : word.replace(/./g, "*")
++  );
++}
++
++function maskWord(found, style, keepFirst) {
++  const word = found.word;
++  const entry = found.entry || {};
++  if (style === "bleep") {
++    return "[bleep]";
++  }
++  if (style === "remove") {
++    return "";
++  }
++  if (style === "substitute" && typeof entry.sub === "function") {
++    return preserveCase(word, entry.sub(word)) || maskLetters(word, keepFirst);
++  }
++  if (entry.focus) {
++    const focus = new RegExp(entry.focus, "gi");
++    return word.replace(focus, (part) => maskLetters(part, keepFirst));
++  }
++  return maskLetters(word, keepFirst);
++}
++
++/**
++ * Masks every filtered word in `text`. Line breaks are preserved.
++ * `showFirstLetter` keeps the first letter in star masking ("f***"); off by
++ * default because the first letter makes the word easy to guess.
++ */
++export function maskProfanity(text, matcher, style = "stars", { showFirstLetter = false } = {}) {
++  const keepFirst = Boolean(showFirstLetter) || style === "censor";
++  const source = String(text || "");
++  const found = findProfanity(source, matcher);
++  if (!found.length) {
++    return source;
++  }
++  let output = "";
++  let cursor = 0;
++  found.forEach((item) => {
++    output += source.slice(cursor, item.start) + maskWord(item, style, keepFirst);
++    cursor = item.end;
++  });
++  output += source.slice(cursor);
++  if (style === "remove") {
++    output = output
++      .split("\n")
++      .map((line) =>
++        line
++          .replace(/[ \t]{2,}/g, " ")
++          .replace(/\s+([,.!?;:])/g, "$1")
++          .replace(/^[\s,;:]+/, "")
++          .trim()
++      )
++      .filter((line) => /[a-z0-9\u00c0-\u024f]/i.test(line))
++      .join("\n");
++  }
++  return output;
++}
++
++/** Plain spoken text used for timing: no tags, no SDH, no speaker labels. */
++export function spokenSubtitleText(text) {
++  return String(text || "")
++    .replace(/\{[^}]*\}/g, "")
++    .replace(/<[^>]*>/g, "")
++    .replace(/\[[^\]]*\]/g, " ")
++    .replace(/\([^)]*\)/g, " ")
++    .replace(/^[\s-]*[A-Z][A-Z0-9 .'-]{1,30}:\s*/gm, "")
++    .replace(/[♪#]+/g, " ")
++    .replace(/\s+/g, " ")
++    .trim();
++}
++
++function clampNumber(value, min, max) {
++  return Math.min(max, Math.max(min, value));
++}
++
++/**
++ * Mute windows for a single cue. Offsets are estimated from each word's
++ * character position inside the spoken text: speech is not uniform, so the
++ * padding absorbs the error.
++ */
++export function muteRangesForCue(cue, matcher, { precision = "word", paddingMs = 250 } = {}) {
++  const start = Number(cue?.start);
++  const end = Number(cue?.end);
++  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
++    return [];
++  }
++  const spoken = spokenSubtitleText(cue?.text);
++  const found = findProfanity(spoken, matcher);
++  if (!found.length) {
++    return [];
++  }
++  const pad = clampNumber(Number(paddingMs) || 0, 0, 2000) / 1000;
++  if (precision === "line") {
++    return [{ start: Math.max(0, start - pad), end: end + pad }];
++  }
++  const duration = end - start;
++  const length = Math.max(1, spoken.length);
++  return found.map((item) => {
++    let wordStart = start + duration * (item.start / length);
++    let wordEnd = start + duration * (item.end / length);
++    if (wordEnd - wordStart < MIN_WORD_SECONDS) {
++      const center = (wordStart + wordEnd) / 2;
++      wordStart = center - MIN_WORD_SECONDS / 2;
++      wordEnd = center + MIN_WORD_SECONDS / 2;
++    }
++    return {
++      start: Math.max(0, clampNumber(wordStart - pad, start - pad, end)),
++      end: clampNumber(wordEnd + pad, start, end + pad)
++    };
++  });
++}
++
++export function mergeMuteRanges(ranges = []) {
++  const sorted = (Array.isArray(ranges) ? ranges : [])
++    .filter(
++      (range) =>
++        Number.isFinite(range?.start) && Number.isFinite(range?.end) && range.end > range.start
++    )
++    .map((range) => ({ start: range.start, end: range.end }))
++    .sort((left, right) => left.start - right.start);
++  const merged = [];
++  sorted.forEach((range) => {
++    const last = merged[merged.length - 1];
++    if (last && range.start - last.end <= MERGE_GAP_SECONDS) {
++      last.end = Math.max(last.end, range.end);
++    } else {
++      merged.push(range);
++    }
++  });
++  return merged;
++}
++
++/** All mute windows for a subtitle track, sorted and merged (seconds). */
++export function buildMuteRanges(cues, matcher, options = {}) {
++  const list = Array.isArray(cues) ? cues : [];
++  const ranges = [];
++  for (let index = 0; index < list.length; index += 1) {
++    const cueRanges = muteRangesForCue(list[index], matcher, options);
++    for (let rangeIndex = 0; rangeIndex < cueRanges.length; rangeIndex += 1) {
++      ranges.push(cueRanges[rangeIndex]);
++    }
++  }
++  return mergeMuteRanges(ranges);
++}
++
++/**
++ * Mute state at `time` (seconds, subtitle clock) over merged ranges, plus the
++ * next time the state changes so callers can sleep until then.
++ */
++export function findMuteState(ranges, time) {
++  const list = Array.isArray(ranges) ? ranges : [];
++  const t = Number(time);
++  if (!list.length || !Number.isFinite(t)) {
++    return { muted: false, nextBoundary: Infinity };
++  }
++  let low = 0;
++  let high = list.length - 1;
++  let candidate = -1;
++  while (low <= high) {
++    const mid = (low + high) >> 1;
++    if (list[mid].start <= t) {
++      candidate = mid;
++      low = mid + 1;
++    } else {
++      high = mid - 1;
++    }
++  }
++  if (candidate >= 0 && t < list[candidate].end) {
++    return { muted: true, nextBoundary: list[candidate].end };
++  }
++  const next = list[candidate + 1];
++  return { muted: false, nextBoundary: next ? next.start : Infinity };
++}
++
++/**
++ * Ratings are compared loosely: "TV-MA", "tv ma", "TVMA" and "US:TV-MA" are
++ * the same rating.
++ */
++export function normalizeContentRating(value) {
++  const raw = String(value || "")
++    .trim()
++    .toUpperCase()
++    .replace(/^[A-Z]{2}\s*:\s*/, "")
++    .replace(/[\s_]+/g, "-");
++  if (!raw) {
++    return "";
++  }
++  const compact = raw.replace(/-/g, "");
++  const known = {
++    TVMA: "TV-MA",
++    TV14: "TV-14",
++    TVPG: "TV-PG",
++    TVG: "TV-G",
++    TVY: "TV-Y",
++    TVY7: "TV-Y7",
++    NC17: "NC-17",
++    PG13: "PG-13",
++    R: "R",
++    PG: "PG",
++    G: "G",
++    NR: "NR",
++    UNRATED: "NR"
++  };
++  return known[compact] || raw;
++}
++
++export const PROFANITY_RATING_OPTIONS = Object.freeze(["TV-MA", "R", "NC-17", "TV-14", "PG-13"]);
+diff --git a/js/core/player/profanityFilter.test.mjs b/js/core/player/profanityFilter.test.mjs
+new file mode 100644
+index 0000000..7e609ea
+--- /dev/null
++++ b/js/core/player/profanityFilter.test.mjs
+@@ -0,0 +1,159 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import {
++  buildMuteRanges,
++  containsProfanity,
++  createProfanityMatcher,
++  customWordToPattern,
++  findMuteState,
++  maskProfanity,
++  mergeMuteRanges,
++  muteRangesForCue,
++  normalizeContentRating,
++  normalizeWordList,
++  spokenSubtitleText
++} from "./profanityFilter.js";
++
++const defaults = createProfanityMatcher({});
++const everything = createProfanityMatcher({ categories: ["strong", "slurs", "mild", "religious"] });
++
++test("matches common profanity and its variants", () => {
++  for (const line of [
++    "What the fuck?",
++    "FUCKING hell",
++    "motherfucker",
++    "this is bullshit",
++    "batshit crazy",
++    "holy shit",
++    "shitty day",
++    "you asshole",
++    "son of a bitch",
++    "damn it",
++    "goddamn",
++    "he's a f***ing liar",
++    "****"
++  ]) {
++    assert.equal(containsProfanity(line, defaults), true, line);
++  }
++});
++
++test("does not flag innocent words that contain profane substrings", () => {
++  for (const line of [
++    "Class assassin passes the glass",
++    "Hello from the shell",
++    "Cocktail in the cockpit",
++    "Scunthorpe United",
++    "Grab the shiitake mushrooms",
++    "The dam is holding",
++    "Pass the assessment",
++    "Hancock and Dickinson",
++    "Therapist",
++    "Harshit called"
++  ]) {
++    assert.equal(containsProfanity(line, defaults), false, line);
++  }
++});
++
++test("religious exclamations are opt-in", () => {
++  assert.equal(containsProfanity("Oh my God!", defaults), false);
++  assert.equal(containsProfanity("Oh my God!", everything), true);
++  assert.equal(
++    maskProfanity("Oh my God, Jesus Christ!", everything, "stars", { showFirstLetter: true }),
++    "Oh my G**, J**** C*****!"
++  );
++});
++
++test("mask styles", () => {
++  const line = "What the fuck is this shit?";
++  assert.equal(
++    maskProfanity(line, defaults),
++    "What the **** is this ****?",
++    "first letter hidden by default"
++  );
++  assert.equal(
++    maskProfanity(line, defaults, "stars", { showFirstLetter: true }),
++    "What the f*** is this s***?"
++  );
++  assert.equal(maskProfanity("Son of a bitch!", defaults, "stars"), "*** ** * *****!");
++  assert.equal(
++    maskProfanity(line, defaults, "censor"),
++    "What the f*** is this s***?",
++    "legacy alias"
++  );
++  assert.equal(maskProfanity(line, defaults, "stars"), "What the **** is this ****?");
++  assert.equal(maskProfanity(line, defaults, "bleep"), "What the [bleep] is this [bleep]?");
++  assert.equal(maskProfanity(line, defaults, "substitute"), "What the freak is this shoot?");
++  assert.equal(maskProfanity(line, defaults, "remove"), "What the is this?");
++  assert.equal(maskProfanity("Son of a bitch!", defaults, "substitute"), "Son of a gun!");
++  assert.equal(maskProfanity("FUCKING", defaults, "substitute"), "FREAKING");
++  assert.equal(maskProfanity("Damn.\nNo way.", defaults, "remove"), "No way.");
++});
++
++test("masking keeps lines, tags and clean text intact", () => {
++  assert.equal(maskProfanity("<i>Fuck</i>\nOkay", defaults), "<i>****</i>\nOkay");
++  assert.equal(maskProfanity("Nothing to see", defaults), "Nothing to see");
++});
++
++test("custom words support wildcards and the allow list wins", () => {
++  const matcher = createProfanityMatcher({
++    customWords: ["frak*", "smeg"],
++    allowedWords: ["hell", "dick"]
++  });
++  assert.equal(maskProfanity("frakking smeg", matcher, "stars"), "******** ****");
++  assert.equal(containsProfanity("go to hell, Dick", matcher), false);
++  assert.equal(customWordToPattern("*"), "");
++  assert.deepEqual(normalizeWordList("Frak, smeg\n smeg ,"), ["frak", "smeg"]);
++});
++
++test("spoken text drops tags, SDH and speaker labels for timing", () => {
++  assert.equal(spokenSubtitleText("{\\an8}<i>JOHN: [sighs] Fuck.</i>"), "Fuck.");
++});
++
++test("word precision mutes around the word, line precision mutes the cue", () => {
++  const cue = { start: 10, end: 14, text: "Well I said fuck that and left" };
++  const [word] = muteRangesForCue(cue, defaults, { precision: "word", paddingMs: 0 });
++  assert.ok(word.start > 11 && word.start < 12.2, `start ${word.start}`);
++  assert.ok(word.end < 13, `end ${word.end}`);
++  assert.deepEqual(muteRangesForCue(cue, defaults, { precision: "line", paddingMs: 250 }), [
++    { start: 9.75, end: 14.25 }
++  ]);
++  assert.deepEqual(muteRangesForCue({ start: 1, end: 2, text: "clean" }, defaults), []);
++});
++
++test("ranges merge and the mute state is found by binary search", () => {
++  assert.deepEqual(
++    mergeMuteRanges([
++      { start: 5, end: 6 },
++      { start: 1, end: 2 },
++      { start: 2.1, end: 3 }
++    ]),
++    [
++      { start: 1, end: 3 },
++      { start: 5, end: 6 }
++    ]
++  );
++  const ranges = buildMuteRanges(
++    [
++      { start: 1, end: 2, text: "fuck" },
++      { start: 5, end: 6, text: "shit" },
++      { start: 8, end: 9, text: "fine" }
++    ],
++    defaults,
++    { precision: "line", paddingMs: 0 }
++  );
++  assert.deepEqual(ranges, [
++    { start: 1, end: 2 },
++    { start: 5, end: 6 }
++  ]);
++  assert.deepEqual(findMuteState(ranges, 0.5), { muted: false, nextBoundary: 1 });
++  assert.deepEqual(findMuteState(ranges, 1.5), { muted: true, nextBoundary: 2 });
++  assert.deepEqual(findMuteState(ranges, 3), { muted: false, nextBoundary: 5 });
++  assert.deepEqual(findMuteState(ranges, 7), { muted: false, nextBoundary: Infinity });
++});
++
++test("content ratings normalize loosely", () => {
++  assert.deepEqual(
++    ["TV-MA", "tv ma", "US: TVMA", "r", "nc17", "Unrated"].map(normalizeContentRating),
++    ["TV-MA", "TV-MA", "TV-MA", "R", "NC-17", "NR"]
++  );
++});
+diff --git a/js/core/player/profanityMuteController.js b/js/core/player/profanityMuteController.js
+new file mode 100644
+index 0000000..536e32a
+--- /dev/null
++++ b/js/core/player/profanityMuteController.js
+@@ -0,0 +1,307 @@
++import { findMuteState } from "./profanityFilter.js";
++
++// Never sleep longer than this between checks: it bounds the error after a
++// pause, a stalled clock or a rate change that did not trigger a resync.
++const MAX_SLEEP_MS = 1000;
++const MIN_SLEEP_MS = 30;
++// Mute a little early: setting the audio state is not instant on every TV.
++const LEAD_SECONDS = 0.05;
++
++/**
++ * Audio output control used by the profanity filter.
++ *
++ * Samsung AVPlay has no per-player volume, so the TV audio control is used.
++ * Its `tv.audio` privilege is deprecated since Tizen 5.0 and some models
++ * accept setMute() without muting, so every strategy is verified and the
++ * next one is tried:
++ *   1. tizen.tvaudiocontrol.setMute(true), checked with isMute();
++ *   2. tizen.tvaudiocontrol.setVolume(0), checked with getVolume(), and the
++ *      previous volume restored afterwards.
++ * HTML5 <video> (webOS, Tizen hls.js/dash.js) uses the Web Audio gain node
++ * when the audio boost graph owns the output, plus the element volume.
++ *
++ * The driver only undoes its own change: if the user muted the TV
++ * themselves, it stays muted. `getLastError()` explains a failed mute.
++ */
++export function createProfanityMuteDriver({
++  isUsingAvPlay = () => false,
++  getVideo = () => null,
++  getGainNode = () => null,
++  getGainValue = () => 1
++} = {}) {
++  let mutedBy = null;
++  let restoreVolume = 1;
++  let lastError = "";
++  const tvAudio = () => {
++    try {
++      return globalThis.tizen?.tvaudiocontrol || null;
++    } catch (_) {
++      return null;
++    }
++  };
++  const describe = (error) => String(error?.name || error?.message || error || "unknown error");
++
++  function muteTv() {
++    const audio = tvAudio();
++    if (!audio) {
++      lastError = "TV audio control is not available";
++      return false;
++    }
++    const errors = [];
++    try {
++      if (typeof audio.isMute === "function" && audio.isMute()) {
++        lastError = "TV is already muted";
++        return false;
++      }
++    } catch (error) {
++      errors.push(`isMute: ${describe(error)}`);
++    }
++    if (typeof audio.setMute === "function") {
++      try {
++        audio.setMute(true);
++        const verified = typeof audio.isMute !== "function" || audio.isMute() === true;
++        if (verified) {
++          mutedBy = "tv-mute";
++          lastError = "";
++          return true;
++        }
++        errors.push("setMute had no effect");
++        audio.setMute(false);
++      } catch (error) {
++        errors.push(`setMute: ${describe(error)}`);
++      }
++    }
++    if (typeof audio.setVolume === "function" && typeof audio.getVolume === "function") {
++      try {
++        const before = Number(audio.getVolume());
++        if (before > 0) {
++          audio.setVolume(0);
++          if (Number(audio.getVolume()) === 0) {
++            restoreVolume = before;
++            mutedBy = "tv-volume";
++            lastError = "";
++            return true;
++          }
++          errors.push("setVolume had no effect");
++          audio.setVolume(before);
++        } else {
++          errors.push("TV volume is already 0");
++        }
++      } catch (error) {
++        errors.push(`setVolume: ${describe(error)}`);
++      }
++    }
++    lastError = errors.join("; ") || "TV audio control cannot mute";
++    return false;
++  }
++
++  function muteVideo() {
++    const video = getVideo();
++    const gain = getGainNode();
++    if (!video && !gain) {
++      lastError = "no video element";
++      return false;
++    }
++    try {
++      if (gain?.gain) {
++        gain.gain.value = 0;
++      }
++      if (video) {
++        restoreVolume = Number.isFinite(Number(video.volume)) ? Number(video.volume) : 1;
++        video.volume = 0;
++      }
++      mutedBy = "video";
++      lastError = "";
++      return true;
++    } catch (error) {
++      lastError = `video volume: ${describe(error)}`;
++      return false;
++    }
++  }
++
++  return {
++    isMuted() {
++      return mutedBy !== null;
++    },
++    getLastError() {
++      return lastError;
++    },
++    setMuted(muted) {
++      if (muted) {
++        if (mutedBy) {
++          return true;
++        }
++        return isUsingAvPlay() ? muteTv() : muteVideo();
++      }
++      if (!mutedBy) {
++        return true;
++      }
++      const owner = mutedBy;
++      mutedBy = null;
++      try {
++        if (owner === "tv-mute") {
++          tvAudio()?.setMute?.(false);
++        } else if (owner === "tv-volume") {
++          tvAudio()?.setVolume?.(restoreVolume);
++        } else {
++          const gain = getGainNode();
++          if (gain?.gain) {
++            gain.gain.value = Number(getGainValue()) || 1;
++          }
++          const video = getVideo();
++          if (video) {
++            video.volume = restoreVolume > 0 ? restoreVolume : 1;
++          }
++        }
++      } catch (_) {
++        // Ignore: the player may already be torn down.
++      }
++      return true;
++    }
++  };
++}
++
++/**
++ * Schedules mutes from precomputed ranges (look-ahead, addon/extracted
++ * subtitles) and from live cues (AVPlay subtitle callbacks, where the text is
++ * only known as it is shown).
++ */
++export class ProfanityMuteController {
++  constructor({
++    driver,
++    getSubtitleTime,
++    getPlaybackRate = () => 1,
++    isPlaying = () => true,
++    onMuteChange = () => {},
++    onMuteFailed = () => {}
++  }) {
++    this.driver = driver;
++    this.getSubtitleTime = getSubtitleTime;
++    this.getPlaybackRate = getPlaybackRate;
++    this.isPlaying = isPlaying;
++    this.onMuteChange = onMuteChange;
++    this.onMuteFailed = onMuteFailed;
++    this.ranges = [];
++    this.liveUntil = 0;
++    this.liveTimers = [];
++    this.timer = null;
++    this.muted = false;
++    this.enabled = true;
++    this.destroyed = false;
++  }
++
++  setRanges(ranges) {
++    this.ranges = Array.isArray(ranges) ? ranges : [];
++    this.sync();
++  }
++
++  hasRanges() {
++    return this.ranges.length > 0;
++  }
++
++  setEnabled(enabled) {
++    this.enabled = Boolean(enabled);
++    if (!this.enabled) {
++      this.clearLive();
++    }
++    this.sync();
++  }
++
++  clearLive() {
++    this.liveTimers.forEach((timer) => clearTimeout(timer));
++    this.liveTimers = [];
++    this.liveUntil = 0;
++  }
++
++  /**
++   * Live windows, in milliseconds from now, for a cue that is on screen right
++   * now. Used when no look-ahead cue list exists.
++   */
++  muteLive(windows = []) {
++    if (!this.enabled || this.destroyed) {
++      return;
++    }
++    const rate = this.safeRate();
++    windows.forEach(({ startMs, endMs }) => {
++      const begin = Math.max(0, startMs / rate);
++      const finish = Math.max(begin + 50, endMs / rate);
++      this.liveTimers.push(
++        setTimeout(() => {
++          this.liveUntil = Math.max(this.liveUntil, Date.now() + (finish - begin));
++          this.sync();
++        }, begin)
++      );
++    });
++  }
++
++  safeRate() {
++    const rate = Number(this.getPlaybackRate());
++    return Number.isFinite(rate) && rate > 0 ? rate : 1;
++  }
++
++  applyMuted(muted) {
++    if (muted === this.muted) {
++      return;
++    }
++    const applied = this.driver?.setMuted(muted);
++    if (muted && !applied) {
++      this.onMuteFailed(this.driver?.getLastError?.() || "");
++      return;
++    }
++    this.muted = muted;
++    this.onMuteChange(muted);
++  }
++
++  /** Re-evaluate now; call on timeupdate, seek, play, pause and rate change. */
++  sync() {
++    if (this.timer != null) {
++      clearTimeout(this.timer);
++      this.timer = null;
++    }
++    if (this.destroyed) {
++      return;
++    }
++    if (!this.enabled || !this.isPlaying()) {
++      this.applyMuted(false);
++      if (!this.enabled) this.clearLive();
++      return;
++    }
++    const now = Date.now();
++    const liveMuted = this.liveUntil > now;
++    const time = Number(this.getSubtitleTime());
++    const state = findMuteState(this.ranges, time + LEAD_SECONDS);
++    this.applyMuted(liveMuted || state.muted);
++    const rate = this.safeRate();
++    let sleepMs = MAX_SLEEP_MS;
++    if (Number.isFinite(state.nextBoundary)) {
++      sleepMs = Math.min(sleepMs, ((state.nextBoundary - LEAD_SECONDS - time) * 1000) / rate);
++    }
++    if (liveMuted) {
++      sleepMs = Math.min(sleepMs, this.liveUntil - now);
++    }
++    if (!this.ranges.length && !liveMuted && !this.muted) {
++      return;
++    }
++    this.timer = setTimeout(
++      () => {
++        this.timer = null;
++        this.sync();
++      },
++      Math.max(MIN_SLEEP_MS, Math.min(MAX_SLEEP_MS, Math.ceil(sleepMs)))
++    );
++  }
++
++  destroy() {
++    this.destroyed = true;
++    if (this.timer != null) {
++      clearTimeout(this.timer);
++      this.timer = null;
++    }
++    this.clearLive();
++    if (this.muted) {
++      this.driver?.setMuted(false);
++      this.muted = false;
++      this.onMuteChange(false);
++    }
++  }
++}
+diff --git a/js/core/player/profanityMuteController.test.mjs b/js/core/player/profanityMuteController.test.mjs
+new file mode 100644
+index 0000000..775ce19
+--- /dev/null
++++ b/js/core/player/profanityMuteController.test.mjs
+@@ -0,0 +1,160 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { ProfanityMuteController, createProfanityMuteDriver } from "./profanityMuteController.js";
++
++function fakeDriver() {
++  const calls = [];
++  return { calls, setMuted: (muted) => (calls.push(muted), true) };
++}
++
++test("mutes inside ranges and unmutes when leaving them", (t) => {
++  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
++  let time = 0;
++  const driver = fakeDriver();
++  const changes = [];
++  const controller = new ProfanityMuteController({
++    driver,
++    getSubtitleTime: () => time,
++    onMuteChange: (muted) => changes.push(muted)
++  });
++  controller.setRanges([{ start: 1, end: 2 }]);
++  assert.deepEqual(changes, []);
++  time = 1.2;
++  controller.sync();
++  assert.deepEqual(changes, [true]);
++  time = 2.5;
++  controller.sync();
++  assert.deepEqual(changes, [true, false]);
++  controller.destroy();
++});
++
++test("pausing or disabling always restores audio", () => {
++  let playing = true;
++  const driver = fakeDriver();
++  const controller = new ProfanityMuteController({
++    driver,
++    getSubtitleTime: () => 1.5,
++    isPlaying: () => playing
++  });
++  controller.setRanges([{ start: 1, end: 2 }]);
++  assert.equal(controller.muted, true);
++  playing = false;
++  controller.sync();
++  assert.equal(controller.muted, false);
++  playing = true;
++  controller.sync();
++  assert.equal(controller.muted, true);
++  controller.setEnabled(false);
++  assert.equal(controller.muted, false);
++  controller.destroy();
++});
++
++test("live windows mute for their duration", (t) => {
++  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
++  const driver = fakeDriver();
++  const controller = new ProfanityMuteController({ driver, getSubtitleTime: () => 0 });
++  controller.muteLive([{ startMs: 200, endMs: 700 }]);
++  assert.equal(controller.muted, false);
++  t.mock.timers.tick(250);
++  assert.equal(controller.muted, true);
++  t.mock.timers.tick(600);
++  assert.equal(controller.muted, false);
++  controller.destroy();
++});
++
++test("video driver restores the previous volume and never fights a user mute on TV audio", () => {
++  const video = { volume: 0.6 };
++  const htmlDriver = createProfanityMuteDriver({ getVideo: () => video });
++  assert.equal(htmlDriver.setMuted(true), true);
++  assert.equal(video.volume, 0);
++  htmlDriver.setMuted(false);
++  assert.equal(video.volume, 0.6);
++
++  let systemMuted = true;
++  globalThis.tizen = {
++    tvaudiocontrol: { isMute: () => systemMuted, setMute: (value) => (systemMuted = value) }
++  };
++  const tvDriver = createProfanityMuteDriver({ isUsingAvPlay: () => true });
++  assert.equal(tvDriver.setMuted(true), false, "already muted by the user");
++  systemMuted = false;
++  assert.equal(tvDriver.setMuted(true), true);
++  assert.equal(systemMuted, true);
++  tvDriver.setMuted(false);
++  assert.equal(systemMuted, false);
++  delete globalThis.tizen;
++});
++
++function fakeTv({ muteWorks = true, muteThrows = false, volume = 20 } = {}) {
++  const tv = {
++    muted: false,
++    volume,
++    isMute: () => tv.muted,
++    setMute: (value) => {
++      if (muteThrows) throw Object.assign(new Error("denied"), { name: "SecurityError" });
++      if (muteWorks) tv.muted = value;
++    },
++    getVolume: () => tv.volume,
++    setVolume: (value) => {
++      tv.volume = value;
++    }
++  };
++  globalThis.tizen = { tvaudiocontrol: tv };
++  return tv;
++}
++
++test("TV mute that silently does nothing falls back to volume 0 and restores it", () => {
++  const tv = fakeTv({ muteWorks: false, volume: 23 });
++  const driver = createProfanityMuteDriver({ isUsingAvPlay: () => true });
++  assert.equal(driver.setMuted(true), true);
++  assert.equal(tv.volume, 0);
++  assert.equal(tv.muted, false);
++  driver.setMuted(false);
++  assert.equal(tv.volume, 23);
++  delete globalThis.tizen;
++});
++
++test("a refused TV mute falls back to volume, and total failure is explained", () => {
++  const tv = fakeTv({ muteThrows: true, volume: 15 });
++  const driver = createProfanityMuteDriver({ isUsingAvPlay: () => true });
++  assert.equal(driver.setMuted(true), true);
++  assert.equal(tv.volume, 0);
++  driver.setMuted(false);
++  assert.equal(tv.volume, 15);
++
++  tv.setVolume = () => {
++    throw Object.assign(new Error("denied"), { name: "SecurityError" });
++  };
++  assert.equal(driver.setMuted(true), false);
++  assert.match(driver.getLastError(), /setMute: SecurityError; setVolume: SecurityError/);
++  delete globalThis.tizen;
++});
++
++test("failed mutes are reported to the player", () => {
++  delete globalThis.tizen;
++  const failures = [];
++  const controller = new ProfanityMuteController({
++    driver: createProfanityMuteDriver({ isUsingAvPlay: () => true }),
++    getSubtitleTime: () => 1.5,
++    onMuteFailed: (reason) => failures.push(reason)
++  });
++  controller.setRanges([{ start: 1, end: 2 }]);
++  assert.equal(controller.muted, false);
++  assert.deepEqual(failures, ["TV audio control is not available"]);
++  controller.destroy();
++});
++
++test("HTML5 playback through the audio boost also silences the gain node", () => {
++  const video = { volume: 1 };
++  const gainNode = { gain: { value: 1.8 } };
++  const driver = createProfanityMuteDriver({
++    getVideo: () => video,
++    getGainNode: () => gainNode,
++    getGainValue: () => 1.8
++  });
++  driver.setMuted(true);
++  assert.equal(gainNode.gain.value, 0);
++  assert.equal(video.volume, 0);
++  driver.setMuted(false);
++  assert.equal(gainNode.gain.value, 1.8);
++  assert.equal(video.volume, 1);
++});
+-- 
+2.43.0
+

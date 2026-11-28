@@ -1,0 +1,46 @@
+name: Build Nuvio TV (Tizen + webOS, profanity filter)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tv-app/**'
+      - '.github/workflows/tv-app.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tv-app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build patched Tizen and webOS packages
+        run: tv-app/build.sh all "$RUNNER_TEMP/tv-out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NuvioTV-profanity-filter
+          path: |
+            ${{ runner.temp }}/tv-out/*.wgt
+            ${{ runner.temp }}/tv-out/*.ipk
+
+      # Pushes to the default branch and manual runs refresh one release per
+      # upstream version, so the latest packages always have a stable link.
+      - name: Publish release
+        if: github.ref_name == github.event.repository.default_branch || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="$(tr -d '[:space:]' < tv-app/UPSTREAM_TAG)"
+          RELEASE="tv-$TAG-profanity-filter"
+          NOTES="Nuvio TV $TAG with the subtitle-based profanity filter (off by default; turn it on in Settings > Playback > Profanity Filter). Samsung: the .wgt; LG: the .ipk. Install with the Nuvio TV Installer: Custom Installation > Samsung or LG > Browse."
+          gh release view "$RELEASE" >/dev/null 2>&1 \
+            || gh release create "$RELEASE" --title "Nuvio TV $TAG (profanity filter)" --notes "$NOTES" --target "$GITHUB_SHA"
+          gh release upload "$RELEASE" "$RUNNER_TEMP"/tv-out/*.wgt "$RUNNER_TEMP"/tv-out/*.ipk --clobber

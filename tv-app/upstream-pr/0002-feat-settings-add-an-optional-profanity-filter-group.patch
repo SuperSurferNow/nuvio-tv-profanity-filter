@@ -1,0 +1,1067 @@
+From 15b4af9e66cbbe1f88b9d2fac972924ba29054b4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 27 Nov 2026 05:48:31 +0000
+Subject: [PATCH 2/4] feat(settings): add an optional profanity filter group,
+ off by default
+
+Settings > Playback > Profanity Filter. While the master switch is off
+(the default) nothing else is shown or stored and no rating is looked up.
+Once on, titles are filtered only when switched on by hand, or
+automatically for chosen ratings (TV-MA by default) or for all titles.
+Settings are device-local and per profile. Strings are in
+res/values/strings.xml; the filter's tests run in npm test.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ js/core/player/profanityRatingResolver.js     |  98 +++++++
+ js/data/local/profanityFilterStore.js         | 258 ++++++++++++++++++
+ js/data/local/profanityFilterStore.test.mjs   |  81 ++++++
+ ...elpers-10-create-default-expanded-state.js |   1 +
+ ...nMethods-01-get-current-rail-scroll-top.js |   2 +
+ ...creenMethods-10-render-playback-section.js |   2 +
+ ...tingsScreenPlaybackActions-03-profanity.js | 188 +++++++++++++
+ ...settingsScreenPlaybackMarkup-06-section.js |   9 +
+ ...ttingsScreenPlaybackMarkup-07-profanity.js | 192 +++++++++++++
+ package.json                                  |   2 +-
+ res/values/strings.xml                        |  79 ++++++
+ 11 files changed, 911 insertions(+), 1 deletion(-)
+ create mode 100644 js/core/player/profanityRatingResolver.js
+ create mode 100644 js/data/local/profanityFilterStore.js
+ create mode 100644 js/data/local/profanityFilterStore.test.mjs
+ create mode 100644 js/ui/screens/settings/settingsScreenPlaybackActions-03-profanity.js
+ create mode 100644 js/ui/screens/settings/settingsScreenPlaybackMarkup-07-profanity.js
+
+diff --git a/js/core/player/profanityRatingResolver.js b/js/core/player/profanityRatingResolver.js
+new file mode 100644
+index 0000000..9d0d44d
+--- /dev/null
++++ b/js/core/player/profanityRatingResolver.js
+@@ -0,0 +1,98 @@
++import { TMDB_API_KEY } from "../../config.js";
++import { TmdbService, fetchTmdbJson } from "../tmdb/tmdbService.js";
++import { selectAgeRating } from "../tmdb/tmdbMetadataServiceHelpers-03-fetch-tmdb-images.js";
++import { normalizeContentRating } from "./profanityFilter.js";
++import {
++  ProfanityFilterStore,
++  normalizeTitleKey,
++  shouldLookUpTitleRating
++} from "../../data/local/profanityFilterStore.js";
++
++const TMDB_BASE_URL = "https://api.themoviedb.org/3";
++const inFlight = new Map();
++
++function isSeriesType(itemType) {
++  const type = String(itemType || "")
++    .trim()
++    .toLowerCase();
++  return type === "series" || type === "tv" || type === "show";
++}
++
++async function fetchTmdbRating({ itemId, itemType, imdbId, tmdbId }) {
++  const apiKey = String(TMDB_API_KEY || "").trim();
++  if (!apiKey) {
++    return "";
++  }
++  const series = isSeriesType(itemType);
++  const lookupType = series ? "series" : "movie";
++  const resolvedTmdbId =
++    (tmdbId && /^\d+$/.test(String(tmdbId)) ? String(tmdbId) : "") ||
++    (await TmdbService.ensureTmdbId(itemId, lookupType, {
++      fallbackImdbId: imdbId,
++      requireEnabled: false
++    })) ||
++    (imdbId ? await TmdbService.ensureTmdbId(imdbId, lookupType, { requireEnabled: false }) : null);
++  if (!resolvedTmdbId) {
++    return "";
++  }
++  const path = series ? "tv" : "movie";
++  const append = series ? "content_ratings" : "release_dates";
++  const url = `${TMDB_BASE_URL}/${path}/${encodeURIComponent(String(resolvedTmdbId))}/${append}?api_key=${encodeURIComponent(apiKey)}`;
++  const data = await fetchTmdbJson(url);
++  if (!data) {
++    return "";
++  }
++  return normalizeContentRating(
++    selectAgeRating(
++      series ? { content_ratings: data } : { release_dates: data },
++      series ? "tv" : "movie"
++    )
++  );
++}
++
++/**
++ * The US-style rating of a title, from (in order) what the caller already
++ * knows, the per-title cache, then TMDB. Resolves to "" when unknown; the
++ * filter then stays off until the title is enabled by hand.
++ */
++export async function resolveTitleContentRating({
++  titleKey = "",
++  knownRating = "",
++  itemId = "",
++  itemType = "",
++  imdbId = "",
++  tmdbId = ""
++} = {}) {
++  const key = normalizeTitleKey(titleKey || itemId || imdbId);
++  const known = normalizeContentRating(knownRating);
++  if (known) {
++    ProfanityFilterStore.rememberRating(key, known);
++    return known;
++  }
++  const cached = ProfanityFilterStore.getCachedRating(key);
++  if (cached) {
++    return cached;
++  }
++  if (!key || !shouldLookUpTitleRating(key)) {
++    return "";
++  }
++  if (inFlight.has(key)) {
++    return inFlight.get(key);
++  }
++  const request = fetchTmdbRating({
++    itemId: itemId || key,
++    itemType,
++    imdbId: imdbId || (/^tt\d+$/.test(key) ? key : ""),
++    tmdbId
++  })
++    .catch(() => "")
++    .then((rating) => {
++      inFlight.delete(key);
++      if (rating) {
++        ProfanityFilterStore.rememberRating(key, rating);
++      }
++      return rating;
++    });
++  inFlight.set(key, request);
++  return request;
++}
+diff --git a/js/data/local/profanityFilterStore.js b/js/data/local/profanityFilterStore.js
+new file mode 100644
+index 0000000..98c62ca
+--- /dev/null
++++ b/js/data/local/profanityFilterStore.js
+@@ -0,0 +1,258 @@
++import { createProfileScopedStore } from "./profileScopedStore.js";
++import {
++  DEFAULT_PROFANITY_CATEGORIES,
++  PROFANITY_CATEGORIES,
++  PROFANITY_MASK_STYLES,
++  PROFANITY_MUTE_PRECISIONS,
++  PROFANITY_RATING_OPTIONS,
++  normalizeContentRating,
++  normalizeWordList
++} from "../../core/player/profanityFilter.js";
++
++// Device-local and per profile. Deliberately not part of the cloud-synced
++// player settings: it carries per-title choices that only matter on this TV.
++const KEY = "profanityFilterSettings";
++
++// "manual": only titles switched on by hand. "rated": also titles whose
++// rating is in `ratings`. "always": every title.
++export const PROFANITY_FILTER_MODES = Object.freeze(["manual", "rated", "always"]);
++export const PROFANITY_FILTER_ACTIONS = Object.freeze(["mute_and_mask", "mask", "mute"]);
++export const PROFANITY_PADDING_OPTIONS_MS = Object.freeze([0, 100, 250, 400, 600, 1000]);
++
++const MAX_TITLE_OVERRIDES = 500;
++const MAX_RATING_CACHE = 400;
++
++const DEFAULTS = Object.freeze({
++  // Off by default: no UI on the details page or in the player, no rating
++  // lookups and no subtitle changes until it is turned on in Settings.
++  enabled: false,
++  // Once enabled, nothing is filtered until a title is switched on by hand.
++  mode: "manual",
++  ratings: ["TV-MA"],
++  action: "mute_and_mask",
++  maskStyle: "stars",
++  // "f***" instead of "****"; off so the word cannot be guessed.
++  showFirstLetter: false,
++  categories: [...DEFAULT_PROFANITY_CATEGORIES],
++  customWords: [],
++  allowedWords: [],
++  mutePrecision: "word",
++  mutePaddingMs: 250,
++  // Load a hidden subtitle for timing when subtitles are turned off, so the
++  // audio can still be muted.
++  muteWithoutSubtitles: true,
++  showIndicator: true,
++  titleOverrides: {},
++  ratingCache: {}
++});
++
++function pickOne(value, allowed, fallback) {
++  return allowed.includes(value) ? value : fallback;
++}
++
++function normalizeTitleMap(value, max, mapEntry) {
++  const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
++  const entries = Object.keys(source)
++    .map((key) => [normalizeTitleKey(key), mapEntry(source[key])])
++    .filter(([key, entry]) => key && entry)
++    .sort((left, right) => Number(right[1].at || 0) - Number(left[1].at || 0))
++    .slice(0, max);
++  const result = {};
++  entries.forEach(([key, entry]) => {
++    result[key] = entry;
++  });
++  return result;
++}
++
++export function normalizeProfanityFilterSettings(value = {}) {
++  const source = value && typeof value === "object" ? value : {};
++  const ratings = (Array.isArray(source.ratings) ? source.ratings : DEFAULTS.ratings)
++    .map(normalizeContentRating)
++    .filter((rating) => PROFANITY_RATING_OPTIONS.includes(rating));
++  const categories = (
++    Array.isArray(source.categories) ? source.categories : DEFAULTS.categories
++  ).filter((category) => PROFANITY_CATEGORIES.includes(category));
++  const padding = Math.trunc(Number(source.mutePaddingMs));
++  // Builds before the on/off switch had no `enabled` and used mode "off" as
++  // the off state: keep a filter that was in use working after the update.
++  const legacy = source.enabled === undefined && typeof source.mode === "string";
++  return {
++    enabled: source.enabled === true || (legacy && source.mode !== "off"),
++    mode: pickOne(
++      source.mode === "off" ? "manual" : source.mode,
++      PROFANITY_FILTER_MODES,
++      DEFAULTS.mode
++    ),
++    ratings: Array.from(new Set(ratings)),
++    action: pickOne(source.action, PROFANITY_FILTER_ACTIONS, DEFAULTS.action),
++    // Older builds saved "censor" (first letter kept): it becomes stars with
++    // the first letter hidden, the new default.
++    maskStyle: pickOne(
++      source.maskStyle === "censor" ? "stars" : source.maskStyle,
++      PROFANITY_MASK_STYLES,
++      DEFAULTS.maskStyle
++    ),
++    showFirstLetter: source.showFirstLetter === true,
++    categories: Array.from(new Set(categories)),
++    customWords: normalizeWordList(source.customWords),
++    allowedWords: normalizeWordList(source.allowedWords),
++    mutePrecision: pickOne(source.mutePrecision, PROFANITY_MUTE_PRECISIONS, DEFAULTS.mutePrecision),
++    mutePaddingMs: PROFANITY_PADDING_OPTIONS_MS.includes(padding)
++      ? padding
++      : DEFAULTS.mutePaddingMs,
++    muteWithoutSubtitles: source.muteWithoutSubtitles !== false,
++    showIndicator: source.showIndicator !== false,
++    titleOverrides: normalizeTitleMap(source.titleOverrides, MAX_TITLE_OVERRIDES, (entry) =>
++      entry && typeof entry.enabled === "boolean"
++        ? {
++            enabled: entry.enabled,
++            name: String(entry.name || "").slice(0, 120),
++            at: Number(entry.at) || 0
++          }
++        : null
++    ),
++    ratingCache: normalizeTitleMap(source.ratingCache, MAX_RATING_CACHE, (entry) => {
++      const rating = normalizeContentRating(entry?.rating);
++      return rating ? { rating, at: Number(entry.at) || 0 } : null;
++    })
++  };
++}
++
++/**
++ * Per-title key. Series are keyed by the show, not the episode, so a choice
++ * made on any episode applies to the whole show ("tt0903747:1:2" ->
++ * "tt0903747").
++ */
++export function normalizeTitleKey(value) {
++  const raw = String(value || "").trim();
++  if (!raw) {
++    return "";
++  }
++  const imdb = raw.match(/^(tt\d+)/i);
++  if (imdb) {
++    return imdb[1].toLowerCase();
++  }
++  return raw.replace(/:\d+:\d+$/, "").slice(0, 160);
++}
++
++const store = createProfileScopedStore({
++  key: KEY,
++  normalize: normalizeProfanityFilterSettings,
++  merge(current, partial) {
++    return { ...current, ...(partial || {}) };
++  }
++});
++
++function save(partial) {
++  return store.set(partial, { silentSync: true });
++}
++
++export const ProfanityFilterStore = {
++  get() {
++    return store.get();
++  },
++
++  getDefaults() {
++    return normalizeProfanityFilterSettings({});
++  },
++
++  set(partial) {
++    return save(partial);
++  },
++
++  getTitleOverride(titleKey) {
++    const key = normalizeTitleKey(titleKey);
++    return key ? store.get().titleOverrides[key] || null : null;
++  },
++
++  setTitleOverride(titleKey, enabled, { name = "" } = {}) {
++    const key = normalizeTitleKey(titleKey);
++    if (!key) {
++      return null;
++    }
++    const current = store.get();
++    const titleOverrides = { ...current.titleOverrides };
++    if (enabled === null || enabled === undefined) {
++      delete titleOverrides[key];
++    } else {
++      titleOverrides[key] = { enabled: Boolean(enabled), name, at: Date.now() };
++    }
++    return save({ titleOverrides });
++  },
++
++  clearTitleOverrides() {
++    return save({ titleOverrides: {} });
++  },
++
++  getCachedRating(titleKey) {
++    const key = normalizeTitleKey(titleKey);
++    return key ? store.get().ratingCache[key]?.rating || "" : "";
++  },
++
++  rememberRating(titleKey, rating) {
++    const key = normalizeTitleKey(titleKey);
++    const normalized = normalizeContentRating(rating);
++    if (!key || !normalized) {
++      return;
++    }
++    const current = store.get();
++    // Nothing is written while the filter is off.
++    if (!current.enabled || current.ratingCache[key]?.rating === normalized) {
++      return;
++    }
++    save({
++      ratingCache: { ...current.ratingCache, [key]: { rating: normalized, at: Date.now() } }
++    });
++  }
++};
++
++/**
++ * Whether the filter applies to a title, and why. `reason` drives the UI copy:
++ * "title_on" / "title_off" (per-title choice), "always", "off", "rating"
++ * (rating in the list), "rating_skip" (rating known, not in the list) and
++ * "unrated" (rating unknown; off until enabled per title).
++ */
++export function resolveProfanityFilterForTitle({
++  titleKey = "",
++  rating = "",
++  settings = null
++} = {}) {
++  const current = settings || ProfanityFilterStore.get();
++  const key = normalizeTitleKey(titleKey);
++  const normalizedRating =
++    normalizeContentRating(rating) || (key ? current.ratingCache[key]?.rating || "" : "");
++  if (!current.enabled) {
++    return { enabled: false, reason: "disabled", rating: normalizedRating };
++  }
++  const override = key ? current.titleOverrides[key] : null;
++  if (override) {
++    return {
++      enabled: override.enabled,
++      reason: override.enabled ? "title_on" : "title_off",
++      rating: normalizedRating
++    };
++  }
++  if (current.mode === "manual") {
++    return { enabled: false, reason: "manual", rating: normalizedRating };
++  }
++  if (current.mode === "always") {
++    return { enabled: true, reason: "always", rating: normalizedRating };
++  }
++  if (!normalizedRating) {
++    return { enabled: false, reason: "unrated", rating: "" };
++  }
++  const enabled = current.ratings.includes(normalizedRating);
++  return { enabled, reason: enabled ? "rating" : "rating_skip", rating: normalizedRating };
++}
++
++/**
++ * Rating lookups (TMDB) only happen when they can change the outcome: the
++ * filter is on, set to follow ratings, and the title has no manual choice.
++ */
++export function shouldLookUpTitleRating(titleKey, settings = null) {
++  const current = settings || ProfanityFilterStore.get();
++  const key = normalizeTitleKey(titleKey);
++  return Boolean(
++    current.enabled && current.mode === "rated" && key && !current.titleOverrides[key]
++  );
++}
+diff --git a/js/data/local/profanityFilterStore.test.mjs b/js/data/local/profanityFilterStore.test.mjs
+new file mode 100644
+index 0000000..db64271
+--- /dev/null
++++ b/js/data/local/profanityFilterStore.test.mjs
+@@ -0,0 +1,81 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++
++globalThis.localStorage = {
++  data: {},
++  getItem(key) {
++    return this.data[key] ?? null;
++  },
++  setItem(key, value) {
++    this.data[key] = String(value);
++  },
++  removeItem(key) {
++    delete this.data[key];
++  }
++};
++
++const {
++  normalizeProfanityFilterSettings,
++  resolveProfanityFilterForTitle,
++  shouldLookUpTitleRating
++} = await import("./profanityFilterStore.js");
++
++test("the filter is off by default and only filters titles switched on by hand", () => {
++  const defaults = normalizeProfanityFilterSettings({});
++  assert.equal(defaults.enabled, false);
++  assert.equal(defaults.mode, "manual");
++  assert.deepEqual(
++    resolveProfanityFilterForTitle({ titleKey: "tt1", rating: "TV-MA", settings: defaults }),
++    {
++      enabled: false,
++      reason: "disabled",
++      rating: "TV-MA"
++    }
++  );
++  const on = normalizeProfanityFilterSettings({ enabled: true });
++  assert.equal(
++    resolveProfanityFilterForTitle({ titleKey: "tt1", rating: "TV-MA", settings: on }).reason,
++    "manual"
++  );
++  const withTitle = normalizeProfanityFilterSettings({
++    enabled: true,
++    titleOverrides: { tt1: { enabled: true, at: 1 } }
++  });
++  assert.equal(
++    resolveProfanityFilterForTitle({ titleKey: "tt1:1:2", settings: withTitle }).enabled,
++    true
++  );
++});
++
++test("per-title choices do nothing while the filter is off", () => {
++  const settings = normalizeProfanityFilterSettings({
++    enabled: false,
++    titleOverrides: { tt1: { enabled: true, at: 1 } }
++  });
++  assert.equal(resolveProfanityFilterForTitle({ titleKey: "tt1", settings }).enabled, false);
++});
++
++test("settings saved by earlier builds keep working", () => {
++  assert.equal(normalizeProfanityFilterSettings({ mode: "rated" }).enabled, true);
++  assert.equal(normalizeProfanityFilterSettings({ mode: "rated" }).mode, "rated");
++  const off = normalizeProfanityFilterSettings({ mode: "off" });
++  assert.equal(off.enabled, false);
++  assert.equal(off.mode, "manual");
++  assert.equal(normalizeProfanityFilterSettings({ maskStyle: "censor" }).maskStyle, "stars");
++});
++
++test("ratings are only looked up when they can change the outcome", () => {
++  const rated = normalizeProfanityFilterSettings({ enabled: true, mode: "rated" });
++  assert.equal(shouldLookUpTitleRating("tt1", rated), true);
++  assert.equal(shouldLookUpTitleRating("tt1", normalizeProfanityFilterSettings({})), false);
++  assert.equal(
++    shouldLookUpTitleRating("tt1", normalizeProfanityFilterSettings({ enabled: true })),
++    false
++  );
++  const chosen = normalizeProfanityFilterSettings({
++    enabled: true,
++    mode: "rated",
++    titleOverrides: { tt1: { enabled: false, at: 1 } }
++  });
++  assert.equal(shouldLookUpTitleRating("tt1", chosen), false);
++});
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js b/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
+index ecfc6d4..ed0c1da 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-10-create-default-expanded-state.js
+@@ -153,6 +153,7 @@ export function createDefaultExpandedState(sectionId) {
+       stream: false,
+       audio: false,
+       subtitles: false,
++      profanity: false,
+       p2p: false
+     };
+   }
+diff --git a/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js b/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
+index 95cb65e..4cbc0fa 100644
+--- a/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
++++ b/js/ui/screens/settings/settingsScreenMethods-01-get-current-rail-scroll-top.js
+@@ -1,4 +1,5 @@
+ /* eslint-disable no-unused-vars */
++import { ProfanityFilterStore } from "../../../data/local/profanityFilterStore.js";
+ import * as internals from "./settingsScreenContext.js";
+ 
+ export function createSettingsScreenMethods01() {
+@@ -265,6 +266,7 @@ export function createSettingsScreenMethods01() {
+         },
+         memberAccess,
+         player: PlayerSettingsStore.get(),
++        profanity: ProfanityFilterStore.get(),
+         torrent: TorrentSettingsStore.get(),
+         layout: LayoutPreferences.get(),
+         homeCatalog: HomeCatalogStore.get(),
+diff --git a/js/ui/screens/settings/settingsScreenMethods-10-render-playback-section.js b/js/ui/screens/settings/settingsScreenMethods-10-render-playback-section.js
+index 80ab42a..3e912aa 100644
+--- a/js/ui/screens/settings/settingsScreenMethods-10-render-playback-section.js
++++ b/js/ui/screens/settings/settingsScreenMethods-10-render-playback-section.js
+@@ -1,5 +1,6 @@
+ import { registerPlaybackActionsPart01 } from "./settingsScreenPlaybackActions-01.js";
+ import { registerPlaybackActionsPart02 } from "./settingsScreenPlaybackActions-02.js";
++import { registerPlaybackActionsPart03 } from "./settingsScreenPlaybackActions-03-profanity.js";
+ import { renderPlaybackSectionMarkup } from "./settingsScreenPlaybackMarkup-06-section.js";
+ 
+ export function createSettingsScreenMethods10() {
+@@ -8,6 +9,7 @@ export function createSettingsScreenMethods10() {
+       this.ensureExpandedState("playback");
+       registerPlaybackActionsPart01.call(this, model);
+       registerPlaybackActionsPart02.call(this, model);
++      registerPlaybackActionsPart03.call(this, model);
+       return renderPlaybackSectionMarkup.call(this, model);
+     }
+   };
+diff --git a/js/ui/screens/settings/settingsScreenPlaybackActions-03-profanity.js b/js/ui/screens/settings/settingsScreenPlaybackActions-03-profanity.js
+new file mode 100644
+index 0000000..96f31e3
+--- /dev/null
++++ b/js/ui/screens/settings/settingsScreenPlaybackActions-03-profanity.js
+@@ -0,0 +1,188 @@
++/* eslint-disable no-unused-vars */
++import * as internals from "./settingsScreenContext.js";
++import {
++  PROFANITY_FILTER_ACTIONS,
++  PROFANITY_FILTER_MODES,
++  PROFANITY_PADDING_OPTIONS_MS,
++  ProfanityFilterStore
++} from "../../../data/local/profanityFilterStore.js";
++import {
++  PROFANITY_CATEGORIES,
++  PROFANITY_MASK_STYLES,
++  PROFANITY_MUTE_PRECISIONS,
++  PROFANITY_RATING_OPTIONS,
++  normalizeWordList
++} from "../../../core/player/profanityFilter.js";
++import {
++  profanityActionLabel,
++  profanityCategoryLabel,
++  profanityMaskStyleLabel,
++  profanityModeLabel,
++  profanityPrecisionLabel
++} from "./settingsScreenPlaybackMarkup-07-profanity.js";
++
++const CLEAR_ALL_ID = "__clear_all__";
++
++export function registerPlaybackActionsPart03(model) {
++  const { t } = internals;
++
++  this.actionMap.set("playback:toggle:profanity", () => {
++    this.toggleExpandedSection("playback", "profanity");
++  });
++  this.actionMap.set("playback:profanityEnabled", () => {
++    ProfanityFilterStore.set({ enabled: !ProfanityFilterStore.get().enabled });
++  });
++  this.actionMap.set("playback:profanityMode", () => {
++    this.openOptionDialog({
++      title: t("profanity_mode_title", {}, "Filter titles"),
++      options: PROFANITY_FILTER_MODES.map((mode) => ({ id: mode, label: profanityModeLabel(t, mode) })),
++      selectedId: ProfanityFilterStore.get().mode,
++      returnFocusKey: "playback:profanityMode",
++      onSelect: (option) => {
++        ProfanityFilterStore.set({ mode: option.id });
++      }
++    });
++  });
++  this.actionMap.set("playback:profanityRatings", () => {
++    this.openMultiChoiceDialog({
++      title: t("profanity_ratings_title", {}, "Mature ratings"),
++      options: PROFANITY_RATING_OPTIONS.map((rating) => ({ id: rating, label: rating })),
++      selectedIds: ProfanityFilterStore.get().ratings,
++      returnFocusKey: "playback:profanityRatings",
++      onToggle: (selectedIds) => {
++        ProfanityFilterStore.set({ ratings: selectedIds });
++      }
++    });
++  });
++  this.actionMap.set("playback:profanityTitles", () => {
++    const overrides = ProfanityFilterStore.get().titleOverrides || {};
++    const entries = Object.keys(overrides)
++      .map((key) => ({ key, ...overrides[key] }))
++      .sort((left, right) => Number(right.at || 0) - Number(left.at || 0));
++    if (!entries.length) {
++      return;
++    }
++    this.openOptionDialog({
++      title: t("profanity_titles_title", {}, "Per-title choices"),
++      message: t("profanity_titles_dialog_message", {}, "Select a title to go back to the automatic choice."),
++      options: [
++        ...entries.map((entry) => ({
++          id: entry.key,
++          label: `${entry.name || entry.key} · ${entry.enabled ? t("profanity_on", {}, "On") : t("profanity_off", {}, "Off")}`
++        })),
++        { id: CLEAR_ALL_ID, label: t("profanity_titles_clear_all", {}, "Reset all titles"), destructive: true }
++      ],
++      selectedId: null,
++      returnFocusKey: "playback:profanityTitles",
++      onSelect: (option) => {
++        if (option.id === CLEAR_ALL_ID) {
++          ProfanityFilterStore.clearTitleOverrides();
++          return true;
++        }
++        ProfanityFilterStore.setTitleOverride(option.id, null);
++        return true;
++      }
++    });
++  });
++  this.actionMap.set("playback:profanityAction", () => {
++    this.openOptionDialog({
++      title: t("profanity_action_title", {}, "When a word is found"),
++      options: PROFANITY_FILTER_ACTIONS.map((action) => ({ id: action, label: profanityActionLabel(t, action) })),
++      selectedId: ProfanityFilterStore.get().action,
++      returnFocusKey: "playback:profanityAction",
++      onSelect: (option) => {
++        ProfanityFilterStore.set({ action: option.id });
++      }
++    });
++  });
++  this.actionMap.set("playback:profanityMaskStyle", () => {
++    this.openOptionDialog({
++      title: t("profanity_style_title", {}, "Subtitle censoring"),
++      options: PROFANITY_MASK_STYLES.map((style) => ({ id: style, label: profanityMaskStyleLabel(t, style) })),
++      selectedId: ProfanityFilterStore.get().maskStyle,
++      returnFocusKey: "playback:profanityMaskStyle",
++      onSelect: (option) => {
++        ProfanityFilterStore.set({ maskStyle: option.id });
++      }
++    });
++  });
++  this.actionMap.set("playback:profanityFirstLetter", () => {
++    ProfanityFilterStore.set({ showFirstLetter: !ProfanityFilterStore.get().showFirstLetter });
++  });
++  this.actionMap.set("playback:profanityCategories", () => {
++    this.openMultiChoiceDialog({
++      title: t("profanity_categories_title", {}, "Word lists"),
++      options: PROFANITY_CATEGORIES.map((category) => ({ id: category, label: profanityCategoryLabel(t, category) })),
++      selectedIds: ProfanityFilterStore.get().categories,
++      returnFocusKey: "playback:profanityCategories",
++      onToggle: (selectedIds) => {
++        ProfanityFilterStore.set({ categories: selectedIds });
++      }
++    });
++  });
++  const openWordListDialog = (focusKey, field, title, placeholder) => {
++    this.openTextDialog({
++      title,
++      value: ProfanityFilterStore.get()[field].join(", "),
++      multiline: true,
++      placeholder,
++      returnFocusKey: focusKey,
++      clearLabel: t("common.clear", {}, "Clear"),
++      onClear: () => {
++        ProfanityFilterStore.set({ [field]: [] });
++        return true;
++      },
++      onSubmit: (value) => {
++        ProfanityFilterStore.set({ [field]: normalizeWordList(value) });
++        return true;
++      }
++    });
++  };
++  this.actionMap.set("playback:profanityCustomWords", () => {
++    openWordListDialog(
++      "playback:profanityCustomWords",
++      "customWords",
++      t("profanity_custom_title", {}, "Extra words"),
++      t("profanity_custom_placeholder", {}, "Separate words with commas, e.g. frak*, smeg")
++    );
++  });
++  this.actionMap.set("playback:profanityAllowedWords", () => {
++    openWordListDialog(
++      "playback:profanityAllowedWords",
++      "allowedWords",
++      t("profanity_allowed_title", {}, "Allowed words"),
++      t("profanity_allowed_placeholder", {}, "Separate words with commas, e.g. hell, dick")
++    );
++  });
++  this.actionMap.set("playback:profanityPrecision", () => {
++    this.openOptionDialog({
++      title: t("profanity_precision_title", {}, "Mute length"),
++      options: PROFANITY_MUTE_PRECISIONS.map((precision) => ({ id: precision, label: profanityPrecisionLabel(t, precision) })),
++      selectedId: ProfanityFilterStore.get().mutePrecision,
++      returnFocusKey: "playback:profanityPrecision",
++      onSelect: (option) => {
++        ProfanityFilterStore.set({ mutePrecision: option.id });
++      }
++    });
++  });
++  this.actionMap.set("playback:profanityPadding", () => {
++    this.openOptionDialog({
++      title: t("profanity_padding_title", {}, "Extra mute time"),
++      options: PROFANITY_PADDING_OPTIONS_MS.map((value) => ({
++        id: String(value),
++        label: t("profanity_padding_value", [value], `${value} ms`)
++      })),
++      selectedId: String(ProfanityFilterStore.get().mutePaddingMs),
++      returnFocusKey: "playback:profanityPadding",
++      onSelect: (option) => {
++        ProfanityFilterStore.set({ mutePaddingMs: Math.trunc(Number(option.id)) || 0 });
++      }
++    });
++  });
++  this.actionMap.set("playback:profanityWithoutSubtitles", () => {
++    ProfanityFilterStore.set({ muteWithoutSubtitles: !ProfanityFilterStore.get().muteWithoutSubtitles });
++  });
++  this.actionMap.set("playback:profanityIndicator", () => {
++    ProfanityFilterStore.set({ showIndicator: !ProfanityFilterStore.get().showIndicator });
++  });
++}
+diff --git a/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js b/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js
+index 9f379df..d89c8d9 100644
+--- a/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js
++++ b/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js
+@@ -4,6 +4,7 @@ import { renderPlaybackGeneralBody } from "./settingsScreenPlaybackMarkup-01-gen
+ import { renderPlaybackAudioBody } from "./settingsScreenPlaybackMarkup-02-audio.js";
+ import { renderPlaybackSubtitleBody } from "./settingsScreenPlaybackMarkup-04-subtitles.js";
+ import { renderPlaybackP2pBody } from "./settingsScreenPlaybackMarkup-05-p2p.js";
++import { renderPlaybackProfanityBody } from "./settingsScreenPlaybackMarkup-07-profanity.js";
+ 
+ export function renderPlaybackSectionMarkup(model) {
+   const { TorrentSettingsStore, P2pCacheService, Platform, TizenCapabilities, SECTION_META, t } = internals;
+@@ -16,6 +17,7 @@ export function renderPlaybackSectionMarkup(model) {
+   const generalBody = renderPlaybackGeneralBody.call(this, model);
+   const audioBody = renderPlaybackAudioBody.call(this, model);
+   const subtitleBody = renderPlaybackSubtitleBody.call(this, model);
++  const profanityBody = renderPlaybackProfanityBody.call(this, model);
+   const p2pBody = renderPlaybackP2pBody.call(this, model, {
+     torrentSettings,
+     tizenP2pUnsupported,
+@@ -50,6 +52,13 @@ export function renderPlaybackSectionMarkup(model) {
+                 expanded: Boolean(expanded.subtitles),
+                 bodyHtml: subtitleBody
+               })}
++              ${this.renderCollapsibleRow({
++                focusKey: "playback:toggle:profanity",
++                title: t("profanity_group_title", {}, "Profanity Filter"),
++                subtitle: t("profanity_group_subtitle", {}, "Mute and censor swearing using subtitles"),
++                expanded: Boolean(expanded.profanity),
++                bodyHtml: profanityBody
++              })}
+               ${this.renderCollapsibleRow({
+                 focusKey: "playback:toggle:p2p",
+                 title: t("settings_p2p_title"),
+diff --git a/js/ui/screens/settings/settingsScreenPlaybackMarkup-07-profanity.js b/js/ui/screens/settings/settingsScreenPlaybackMarkup-07-profanity.js
+new file mode 100644
+index 0000000..2be5dbe
+--- /dev/null
++++ b/js/ui/screens/settings/settingsScreenPlaybackMarkup-07-profanity.js
+@@ -0,0 +1,192 @@
++/* eslint-disable no-unused-vars */
++import * as internals from "./settingsScreenContext.js";
++import { ProfanityFilterStore } from "../../../data/local/profanityFilterStore.js";
++
++export function profanityModeLabel(t, mode) {
++  if (mode === "always") return t("profanity_mode_always", {}, "All titles");
++  if (mode === "rated") return t("profanity_mode_rated", {}, "Titles with mature ratings");
++  return t("profanity_mode_manual", {}, "Only titles I switch on");
++}
++
++export function profanityActionLabel(t, action) {
++  if (action === "mask") return t("profanity_action_mask", {}, "Censor subtitles only");
++  if (action === "mute") return t("profanity_action_mute", {}, "Mute audio only");
++  return t("profanity_action_mute_and_mask", {}, "Mute audio and censor subtitles");
++}
++
++export function profanityMaskStyleLabel(t, style) {
++  switch (style) {
++    case "substitute":
++      return t("profanity_style_substitute", {}, "Family-friendly words (freaking, shoot)");
++    case "bleep":
++      return t("profanity_style_bleep", {}, "[bleep]");
++    case "remove":
++      return t("profanity_style_remove", {}, "Remove the word");
++    default:
++      return t("profanity_style_stars_hidden", {}, "Stars (****)");
++  }
++}
++
++export function profanityCategoryLabel(t, category) {
++  switch (category) {
++    case "strong":
++      return t("profanity_category_strong", {}, "Strong language");
++    case "slurs":
++      return t("profanity_category_slurs", {}, "Slurs");
++    case "mild":
++      return t("profanity_category_mild", {}, "Mild language (damn, hell, ass)");
++    case "religious":
++      return t("profanity_category_religious", {}, "Religious exclamations (oh my God)");
++    default:
++      return category;
++  }
++}
++
++export function profanityPrecisionLabel(t, precision) {
++  return precision === "line"
++    ? t("profanity_precision_line", {}, "Whole subtitle line")
++    : t("profanity_precision_word", {}, "Just the word (estimated)");
++}
++
++function countLabel(t, count, singular, plural) {
++  if (!count) return t("profanity_none", {}, "None");
++  return count === 1 ? t(singular, [count], `${count} word`) : t(plural, [count], `${count} words`);
++}
++
++export function renderPlaybackProfanityBody(model) {
++  const { t, escapeHtml } = internals;
++  const settings = model.profanity || ProfanityFilterStore.get();
++  const overrides = Object.keys(settings.titleOverrides || {}).length;
++  const ratingsLabel = settings.ratings.length ? settings.ratings.join(", ") : t("profanity_none", {}, "None");
++  const categoriesLabel = settings.categories.length
++    ? settings.categories.map((category) => profanityCategoryLabel(t, category).replace(/\s*\(.*\)$/, "")).join(", ")
++    : t("profanity_none", {}, "None");
++  const muting = settings.action !== "mask";
++  const masking = settings.action !== "mute";
++  const enabledRow = this.renderToggleRow({
++    focusKey: "playback:profanityEnabled",
++    title: t("profanity_enabled_title", {}, "Profanity filter"),
++    subtitle: t(
++      "profanity_enabled_subtitle",
++      {},
++      "Mutes and censors swearing using the subtitles. Off by default; nothing changes until you turn it on."
++    ),
++    checked: settings.enabled
++  });
++  if (!settings.enabled) {
++    return `
++          <div class="settings-stack">
++            ${enabledRow}
++          </div>
++        `;
++  }
++  return `
++          <div class="settings-stack">
++            ${enabledRow}
++            <div class="settings-section-label">${escapeHtml(t("profanity_section_when", {}, "When to filter"))}</div>
++            ${this.renderActionRow({
++              focusKey: "playback:profanityMode",
++              title: t("profanity_mode_title", {}, "Filter titles"),
++              subtitle: t("profanity_mode_subtitle", {}, "Switch any title on or off from its details page or the player's Audio menu."),
++              value: profanityModeLabel(t, settings.mode)
++            })}
++            ${
++              settings.mode === "rated"
++                ? this.renderActionRow({
++                    focusKey: "playback:profanityRatings",
++                    title: t("profanity_ratings_title", {}, "Mature ratings"),
++                    subtitle: t("profanity_ratings_subtitle", {}, "Filter titles with these ratings automatically."),
++                    value: ratingsLabel
++                  })
++                : ""
++            }
++            ${this.renderActionRow({
++              focusKey: "playback:profanityTitles",
++              title: t("profanity_titles_title", {}, "Per-title choices"),
++              subtitle: t("profanity_titles_subtitle", {}, "Titles you turned the filter on or off for."),
++              value: overrides ? t("profanity_titles_count", [overrides], `${overrides}`) : t("profanity_none", {}, "None"),
++              disabled: !overrides
++            })}
++            <div class="settings-section-label">${escapeHtml(t("profanity_section_what", {}, "What to filter"))}</div>
++            ${this.renderActionRow({
++              focusKey: "playback:profanityAction",
++              title: t("profanity_action_title", {}, "When a word is found"),
++              subtitle: t("profanity_action_subtitle", {}, "Works from the subtitles of what you are watching."),
++              value: profanityActionLabel(t, settings.action)
++            })}
++            ${
++              masking
++                ? this.renderActionRow({
++                    focusKey: "playback:profanityMaskStyle",
++                    title: t("profanity_style_title", {}, "Subtitle censoring"),
++                    subtitle: t("profanity_style_subtitle", {}, "How filtered words appear in subtitles."),
++                    value: profanityMaskStyleLabel(t, settings.maskStyle)
++                  })
++                : ""
++            }
++            ${
++              masking && settings.maskStyle === "stars"
++                ? this.renderToggleRow({
++                    focusKey: "playback:profanityFirstLetter",
++                    title: t("profanity_first_letter_title", {}, "Show first letter"),
++                    subtitle: t("profanity_first_letter_subtitle", {}, "Show f*** instead of ****. Off keeps the word from being guessed."),
++                    checked: settings.showFirstLetter
++                  })
++                : ""
++            }
++            ${this.renderActionRow({
++              focusKey: "playback:profanityCategories",
++              title: t("profanity_categories_title", {}, "Word lists"),
++              subtitle: t("profanity_categories_subtitle", {}, "Choose which kinds of language to filter."),
++              value: categoriesLabel
++            })}
++            ${this.renderActionRow({
++              focusKey: "playback:profanityCustomWords",
++              title: t("profanity_custom_title", {}, "Extra words"),
++              subtitle: t("profanity_custom_subtitle", {}, "Also filter these words. Use * as a wildcard, for example frak*."),
++              value: countLabel(t, settings.customWords.length, "profanity_word_count_one", "profanity_word_count")
++            })}
++            ${this.renderActionRow({
++              focusKey: "playback:profanityAllowedWords",
++              title: t("profanity_allowed_title", {}, "Allowed words"),
++              subtitle: t("profanity_allowed_subtitle", {}, "Never filter these words, for example a character named Dick."),
++              value: countLabel(t, settings.allowedWords.length, "profanity_word_count_one", "profanity_word_count")
++            })}
++            ${
++              muting
++                ? `
++                  <div class="settings-section-label">${escapeHtml(t("profanity_section_mute", {}, "Muting"))}</div>
++                  ${this.renderActionRow({
++                    focusKey: "playback:profanityPrecision",
++                    title: t("profanity_precision_title", {}, "Mute length"),
++                    subtitle: t(
++                      "profanity_precision_subtitle",
++                      {},
++                      "Word timing is estimated from the subtitle line. Whole line mutes more but misses less."
++                    ),
++                    value: profanityPrecisionLabel(t, settings.mutePrecision)
++                  })}
++                  ${this.renderActionRow({
++                    focusKey: "playback:profanityPadding",
++                    title: t("profanity_padding_title", {}, "Extra mute time"),
++                    subtitle: t("profanity_padding_subtitle", {}, "Added before and after each muted word to cover timing errors."),
++                    value: t("profanity_padding_value", [settings.mutePaddingMs], `${settings.mutePaddingMs} ms`)
++                  })}
++                  ${this.renderToggleRow({
++                    focusKey: "playback:profanityWithoutSubtitles",
++                    title: t("profanity_hidden_subs_title", {}, "Mute with subtitles off"),
++                    subtitle: t("profanity_hidden_subs_subtitle", {}, "Load an English add-on subtitle in the background just for timing."),
++                    checked: settings.muteWithoutSubtitles
++                  })}
++                  ${this.renderToggleRow({
++                    focusKey: "playback:profanityIndicator",
++                    title: t("profanity_indicator_title", {}, "Show “Filtered” while muted"),
++                    subtitle: t("profanity_indicator_subtitle", {}, "A small badge in the corner of the player."),
++                    checked: settings.showIndicator
++                  })}
++                `
++                : ""
++            }
++          </div>
++        `;
++}
+diff --git a/package.json b/package.json
+index c03c18d..8b58686 100644
+--- a/package.json
++++ b/package.json
+@@ -5,7 +5,7 @@
+   "version": "1.4.9",
+   "scripts": {
+     "build": "node ./scripts/build.mjs",
+-    "test": "node --test scripts/test-legacy-request-timeouts.mjs scripts/test-dash-mime-hints.mjs js/i18n/i18nInitRace.test.mjs scripts/test-profile-scoped-store-cache.mjs scripts/test-plugin-service-lifecycle.mjs js/core/debrid/torboxCacheAliases.test.mjs js/data/remote/api/debridApiTimeout.test.mjs js/core/network/httpClientCooldown.test.mjs js/core/auth/supabaseAuthFetch.test.mjs js/core/p2p/p2pCacheServiceCapabilities.test.mjs js/data/local/storeReadMemoization.test.mjs js/core/profile/mediaServerSyncScope.test.mjs js/core/profile/watchProgressSyncProfileScope.test.mjs js/ui/navigation/focusEngineBlurReset.test.mjs js/core/profile/profileSelectionDeletePinGate.test.mjs js/data/repository/traktAuthServiceRefresh.test.mjs && node --test scripts/test-media-server-sync.mjs scripts/test-media-server-provider-ids.mjs scripts/test-media-server-resume-series.mjs scripts/test-media-server-resume-row-title.mjs scripts/test-catalog-order-media-server-rows.mjs scripts/test-media-server-device-id-profile.mjs && npm run test:plugins && npm run test:perf",
++    "test": "node --test js/core/player/profanityFilter.test.mjs js/core/player/profanityMuteController.test.mjs js/data/local/profanityFilterStore.test.mjs scripts/test-legacy-request-timeouts.mjs scripts/test-dash-mime-hints.mjs js/i18n/i18nInitRace.test.mjs scripts/test-profile-scoped-store-cache.mjs scripts/test-plugin-service-lifecycle.mjs js/core/debrid/torboxCacheAliases.test.mjs js/data/remote/api/debridApiTimeout.test.mjs js/core/network/httpClientCooldown.test.mjs js/core/auth/supabaseAuthFetch.test.mjs js/core/p2p/p2pCacheServiceCapabilities.test.mjs js/data/local/storeReadMemoization.test.mjs js/core/profile/mediaServerSyncScope.test.mjs js/core/profile/watchProgressSyncProfileScope.test.mjs js/ui/navigation/focusEngineBlurReset.test.mjs js/core/profile/profileSelectionDeletePinGate.test.mjs js/data/repository/traktAuthServiceRefresh.test.mjs && node --test scripts/test-media-server-sync.mjs scripts/test-media-server-provider-ids.mjs scripts/test-media-server-resume-series.mjs scripts/test-media-server-resume-row-title.mjs scripts/test-catalog-order-media-server-rows.mjs scripts/test-media-server-device-id-profile.mjs && npm run test:plugins && npm run test:perf",
+     "test:perf": "node --test js/core/util/boundedCache.test.mjs js/data/repository/metaRepository.test.mjs js/data/local/homeCatalogSnapshotStore.test.mjs js/ui/ambient/ambientTickCache.test.mjs js/data/repository/embeddedTrackSupport.test.mjs js/core/diagnostics/frameBudget.test.mjs js/core/network/tmdbNegativeCache.test.mjs js/core/tmdb/tmdbServiceNegativeCache.test.mjs js/ui/images/tvArtworkLazyLoader.test.mjs js/ui/images/tvArtworkLazyLoaderLifecycle.test.mjs js/ui/images/tvPosterRescaler.test.mjs js/ui/images/tvPosterRescalerPool.test.mjs js/core/poster/customPoster.test.mjs js/platform/tvPerformancePolicy.test.mjs js/platform/tvRuntimePerformance.test.mjs js/platform/platformWebOsVersion.test.mjs js/platform/webos/webosPlayerWakeLock.test.mjs js/platform/tvAdaptiveTier.test.mjs js/platform/tvAdaptiveTierBackgroundGap.test.mjs js/platform/tvAdaptiveTierPlayerGuard.test.mjs js/runtime/loadStreamingLibs.test.mjs js/ui/components/loadingIndicatorSprite.test.mjs js/ui/components/sidebarLabelFitCache.test.mjs js/ui/screens/player/subtitleOverlayClearancePerf.test.mjs js/ui/screens/home/cwEnrichmentCacheMemo.test.mjs js/ui/screens/home/continueWatchingSeriesIdentity.test.mjs js/ui/screens/home/homeHeroBadges.test.mjs js/ui/screens/home/homeHeroBackdropBitmap.test.mjs js/ui/screens/home/homeHeroBackdropCanvasRelease.test.mjs js/ui/screens/home/homeHeroLogoRescale.test.mjs js/ui/screens/home/homeHeroMdbRatingDecouple.test.mjs js/ui/screens/home/homeArtworkLifecycle.test.mjs js/ui/screens/home/homeArtworkRetention.test.mjs js/ui/screens/home/homeTrailerLayerLifecycle.test.mjs js/ui/screens/home/homeNavigationTrailerPause.test.mjs js/ui/screens/home/homeMountedTrailerLayerSet.test.mjs js/ui/screens/home/homeRouteReturnSettle.test.mjs js/ui/screens/home/homeRowWindow.test.mjs js/ui/screens/home/homeLegacyRowMarkup.test.mjs js/ui/screens/home/homeGridColumns.test.mjs js/ui/screens/home/heroDescriptionAutoScrollRaf.test.mjs js/ui/screens/home/heroDescriptionAutoScrollTimers.test.mjs js/ui/screens/stream/streamBadgePreloadScope.test.mjs js/ui/screens/stream/streamFilterAndScrollRaf.test.mjs js/data/remote/supabase/profileBackgroundBlobCleanup.test.mjs && node scripts/test-legacy-css-colors.mjs",
+     "test:ambient": "node scripts/test-ambient-legacy-tizen.mjs && node scripts/test-tizen-ambient-screensaver.mjs && node scripts/test-tizen-ambient-exit.mjs && node scripts/test-oct16-ui-parity.mjs",
+     "test:boot-guard": "node --test scripts/test-boot-guard.mjs scripts/test-webos-timezone-shim.mjs",
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 430940e..0b1f4ff 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -3527,4 +3527,83 @@
+     <string name="addon_tracking_consent_checkbox">I agree to share my watch activity and library with this addon</string>
+     <string name="addon_tracking_consent_cancel">Cancel</string>
+     <string name="addon_tracking_consent_install">Install</string>
++    <!-- Profanity filter (Settings > Playback > Profanity Filter, details page, player Audio menu) -->
++    <string name="profanity_action_mask">Censor subtitles only</string>
++    <string name="profanity_action_mute">Mute audio only</string>
++    <string name="profanity_action_mute_and_mask">Mute audio and censor subtitles</string>
++    <string name="profanity_action_subtitle">Works from the subtitles of what you are watching.</string>
++    <string name="profanity_action_title">When a word is found</string>
++    <string name="profanity_allowed_placeholder">Separate words with commas, e.g. hell, dick</string>
++    <string name="profanity_allowed_subtitle">Never filter these words, for example a character named Dick.</string>
++    <string name="profanity_allowed_title">Allowed words</string>
++    <string name="profanity_categories_subtitle">Choose which kinds of language to filter.</string>
++    <string name="profanity_categories_title">Word lists</string>
++    <string name="profanity_category_mild">Mild language (damn, hell, ass)</string>
++    <string name="profanity_category_religious">Religious exclamations (oh my God)</string>
++    <string name="profanity_category_slurs">Slurs</string>
++    <string name="profanity_category_strong">Strong language</string>
++    <string name="profanity_custom_placeholder">Separate words with commas, e.g. frak*, smeg</string>
++    <string name="profanity_custom_subtitle">Also filter these words. Use * as a wildcard, for example frak*.</string>
++    <string name="profanity_custom_title">Extra words</string>
++    <string name="profanity_detail_status_always">On for all titles</string>
++    <string name="profanity_detail_status_on">Profanity filter on</string>
++    <string name="profanity_detail_status_rating">Auto for %1$s</string>
++    <string name="profanity_detail_status_title">Set for this title</string>
++    <string name="profanity_detail_turn_off">Turn off profanity filter for this title</string>
++    <string name="profanity_detail_turn_on">Turn on profanity filter for this title</string>
++    <string name="profanity_enabled_subtitle">Mutes and censors swearing using the subtitles. Off by default; nothing changes until you turn it on.</string>
++    <string name="profanity_enabled_title">Profanity filter</string>
++    <string name="profanity_first_letter_subtitle">Show f*** instead of ****. Off keeps the word from being guessed.</string>
++    <string name="profanity_first_letter_title">Show first letter</string>
++    <string name="profanity_group_subtitle">Mute and censor swearing using subtitles</string>
++    <string name="profanity_group_title">Profanity Filter</string>
++    <string name="profanity_hidden_subs_subtitle">Load an English add-on subtitle in the background just for timing.</string>
++    <string name="profanity_hidden_subs_title">Mute with subtitles off</string>
++    <string name="profanity_indicator">Filtered</string>
++    <string name="profanity_indicator_subtitle">A small badge in the corner of the player.</string>
++    <string name="profanity_indicator_title">Show “Filtered” while muted</string>
++    <string name="profanity_mode_always">All titles</string>
++    <string name="profanity_mode_manual">Only titles I switch on</string>
++    <string name="profanity_mode_rated">Titles with mature ratings</string>
++    <string name="profanity_mode_subtitle">Switch any title on or off from its details page or the player\'s Audio menu.</string>
++    <string name="profanity_mode_title">Filter titles</string>
++    <string name="profanity_mute_failed">Profanity filter couldn\'t mute this TV (%1$s)</string>
++    <string name="profanity_none">None</string>
++    <string name="profanity_off">Off</string>
++    <string name="profanity_on">On</string>
++    <string name="profanity_padding_subtitle">Added before and after each muted word to cover timing errors.</string>
++    <string name="profanity_padding_title">Extra mute time</string>
++    <string name="profanity_padding_value">%1$s ms</string>
++    <string name="profanity_precision_line">Whole subtitle line</string>
++    <string name="profanity_precision_subtitle">Word timing is estimated from the subtitle line. Whole line mutes more but misses less.</string>
++    <string name="profanity_precision_title">Mute length</string>
++    <string name="profanity_precision_word">Just the word (estimated)</string>
++    <string name="profanity_ratings_subtitle">Filter titles with these ratings automatically.</string>
++    <string name="profanity_ratings_title">Mature ratings</string>
++    <string name="profanity_section_mute">Muting</string>
++    <string name="profanity_section_what">What to filter</string>
++    <string name="profanity_section_when">When to filter</string>
++    <string name="profanity_status_always">On for everything</string>
++    <string name="profanity_status_manual">Off for this title</string>
++    <string name="profanity_status_mute_failed">Can\'t mute: %1$s</string>
++    <string name="profanity_status_rating">Auto: mature rating</string>
++    <string name="profanity_status_rating_skip">Auto: not a mature rating</string>
++    <string name="profanity_status_title">Set for this title</string>
++    <string name="profanity_status_unrated">Rating unknown · turn on for this title</string>
++    <string name="profanity_style_bleep">[bleep]</string>
++    <string name="profanity_style_remove">Remove the word</string>
++    <string name="profanity_style_stars_hidden">Stars (****)</string>
++    <string name="profanity_style_substitute">Family-friendly words (freaking, shoot)</string>
++    <string name="profanity_style_subtitle">How filtered words appear in subtitles.</string>
++    <string name="profanity_style_title">Subtitle censoring</string>
++    <string name="profanity_titles_clear_all">Reset all titles</string>
++    <string name="profanity_titles_count">%1$s</string>
++    <string name="profanity_titles_dialog_message">Select a title to go back to the automatic choice.</string>
++    <string name="profanity_titles_subtitle">Titles you turned the filter on or off for.</string>
++    <string name="profanity_titles_title">Per-title choices</string>
++    <string name="profanity_toast_off">Profanity filter off for this title</string>
++    <string name="profanity_toast_on">Profanity filter on for this title</string>
++    <string name="profanity_toast_unavailable">Profanity filter unavailable for this video</string>
++    <string name="profanity_toggle_off">Profanity filter: Off</string>
++    <string name="profanity_toggle_on">Profanity filter: On</string>
+ </resources>
+-- 
+2.43.0
+
